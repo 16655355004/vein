@@ -14,6 +14,7 @@ struct CommandPaletteOverlay: View {
     @EnvironmentObject var appState: AppState
     @State private var query = ""
     @State private var selectedIndex = 0
+    @State private var scrollRequestID = 0
     @FocusState private var isSearchFocused: Bool
 
     private var allActions: [PaletteAction] {
@@ -133,7 +134,7 @@ struct CommandPaletteOverlay: View {
 
     private var filteredActions: [PaletteAction] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return Array(allActions.prefix(12)) }
+        if q.isEmpty { return allActions }
         return allActions.filter {
             $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
         }
@@ -158,6 +159,7 @@ struct CommandPaletteOverlay: View {
                         .focused($isSearchFocused)
                         .onChange(of: query) { _, _ in
                             selectedIndex = 0
+                            scrollRequestID += 1
                         }
                         .onSubmit {
                             runSelected()
@@ -221,15 +223,19 @@ struct CommandPaletteOverlay: View {
                                 .buttonStyle(.plain)
                                 .id(idx)
                                 .onHover { hovering in
-                                    if hovering { selectedIndex = idx }
+                                    // Mouse hover highlights row without fighting ScrollView position
+                                    if hovering && selectedIndex != idx {
+                                        selectedIndex = idx
+                                    }
                                 }
                             }
                         }
                         .padding(6)
                     }
                     .frame(maxHeight: 330)
-                    .onChange(of: selectedIndex) { _, newIdx in
-                        proxy.scrollTo(newIdx, anchor: .center)
+                    .onChange(of: scrollRequestID) { _, _ in
+                        // Only programmatically scroll when navigating via keyboard or search reset
+                        proxy.scrollTo(selectedIndex)
                     }
                 }
             }
@@ -245,12 +251,14 @@ struct CommandPaletteOverlay: View {
             .onKeyPress(.downArrow) {
                 if !filteredActions.isEmpty {
                     selectedIndex = (selectedIndex + 1) % filteredActions.count
+                    scrollRequestID += 1
                 }
                 return .handled
             }
             .onKeyPress(.upArrow) {
                 if !filteredActions.isEmpty {
                     selectedIndex = (selectedIndex - 1 + filteredActions.count) % filteredActions.count
+                    scrollRequestID += 1
                 }
                 return .handled
             }

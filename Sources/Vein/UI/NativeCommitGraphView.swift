@@ -171,7 +171,10 @@ private final class CommitGraphCellView: NSTableCellView {
         super.init(frame: .zero)
         self.identifier = identifier
         self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
+
+    override var isOpaque: Bool { true }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -198,14 +201,13 @@ private final class CommitGraphCellView: NSTableCellView {
     override func draw(_ dirtyRect: NSRect) {
         guard let layout = layoutData, let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // Background
+        // Background (always fill full opaque base first to prevent corner artifacts during scroll)
+        VeinTheme.nsSidebar.setFill()
+        bounds.fill()
         if isSelectedRow {
             VeinTheme.nsSelectedRow.setFill()
             let insetRect = bounds.insetBy(dx: 6, dy: 2)
             NSBezierPath(roundedRect: insetRect, xRadius: 7, yRadius: 7).fill()
-        } else {
-            VeinTheme.nsSidebar.setFill()
-            bounds.fill()
         }
 
         let midY = bounds.height / 2

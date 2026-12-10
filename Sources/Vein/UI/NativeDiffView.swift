@@ -492,7 +492,10 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         super.init(frame: .zero)
         self.identifier = identifier
         self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
+
+    override var isOpaque: Bool { true }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -648,7 +651,10 @@ private final class SplitDiffLineCellView: NSTableCellView {
         super.init(frame: .zero)
         self.identifier = identifier
         self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
+
+    override var isOpaque: Bool { true }
 
     required init?(coder: NSCoder) { fatalError() }
 
