@@ -1,0 +1,375 @@
+import SwiftUI
+import AppKit
+
+/// High-performance AppKit NSTableView-backed Commit History & Topological Graph view.
+/// Draws crisp anti-aliased Bezier graph rails directly in CoreGraphics at 120Hz.
+struct NativeCommitGraphView: NSViewRepresentable {
+    let rows: [GraphRowLayout]
+    let selectedHash: String?
+    let onSelect: (CommitSummary) -> Void
+    let onCopySHA: (CommitSummary) -> Void
+    let onCheckout: (CommitSummary) -> Void
+    let onCreateBranch: (CommitSummary) -> Void
+    let onCherryPick: (CommitSummary) -> Void
+    let onRevert: (CommitSummary) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = VeinTheme.nsSidebar
+
+        let tableView = NSTableView()
+        tableView.headerView = nil
+        tableView.intercellSpacing = NSSize(width: 0, height: 0)
+        tableView.selectionHighlightStyle = .none
+        tableView.backgroundColor = VeinTheme.nsSidebar
+        tableView.style = .plain
+        tableView.rowHeight = 46
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("commitCol"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+
+        tableView.delegate = context.coordinator
+        tableView.dataSource = context.coordinator
+
+        let menu = NSMenu()
+        menu.delegate = context.coordinator
+        tableView.menu = menu
+
+        scrollView.documentView = tableView
+        context.coordinator.tableView = tableView
+        context.coordinator.updateData(rows: rows, selectedHash: selectedHash)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        scrollView.backgroundColor = VeinTheme.nsSidebar
+        context.coordinator.tableView?.backgroundColor = VeinTheme.nsSidebar
+        context.coordinator.updateData(rows: rows, selectedHash: selectedHash)
+    }
+
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+        var parent: NativeCommitGraphView
+        weak var tableView: NSTableView?
+        var rows: [GraphRowLayout] = []
+        var selectedHash: String?
+        private var lastFingerprint: Int = 0
+        private var contextCommit: CommitSummary?
+
+        init(parent: NativeCommitGraphView) {
+            self.parent = parent
+        }
+
+        func updateData(rows: [GraphRowLayout], selectedHash: String?) {
+            let newFingerprint = rows.count ^ (rows.first?.commit.hash.hashValue ?? 0) ^ (rows.last?.commit.hash.hashValue ?? 0)
+            let dataChanged = newFingerprint != lastFingerprint || rows.count != self.rows.count
+            let selChanged = selectedHash != self.selectedHash
+
+            self.rows = rows
+            self.selectedHash = selectedHash
+            self.lastFingerprint = newFingerprint
+
+            guard let tableView else { return }
+            if dataChanged {
+                tableView.reloadData()
+            } else if selChanged {
+                let visible = tableView.rows(in: tableView.visibleRect)
+                if visible.length > 0 {
+                    tableView.reloadData(
+                        forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+                        columnIndexes: IndexSet(integer: 0)
+                    )
+                }
+            }
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int {
+            rows.count
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard row < rows.count else { return nil }
+            let id = NSUserInterfaceItemIdentifier("CommitGraphCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? CommitGraphCellView)
+                ?? CommitGraphCellView(identifier: id)
+
+            let layout = rows[row]
+            cell.configure(
+                layout: layout,
+                isSelected: layout.commit.hash == selectedHash,
+                onClick: { [weak self] in
+                    self?.parent.onSelect(layout.commit)
+                }
+            )
+            return cell
+        }
+
+        // MARK: - Context Menu
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let tableView else { return }
+            let clickedRow = tableView.clickedRow
+            guard clickedRow >= 0 && clickedRow < rows.count else { return }
+            let commit = rows[clickedRow].commit
+            self.contextCommit = commit
+
+            let copyItem = NSMenuItem(title: "Copy Commit SHA (\(commit.shortHash))", action: #selector(handleCopySHA), keyEquivalent: "")
+            copyItem.target = self
+            menu.addItem(copyItem)
+
+            menu.addItem(.separator())
+
+            let branchItem = NSMenuItem(title: "Create Branch Here…", action: #selector(handleCreateBranch), keyEquivalent: "")
+            branchItem.target = self
+            menu.addItem(branchItem)
+
+            let checkoutItem = NSMenuItem(title: "Checkout Commit", action: #selector(handleCheckout), keyEquivalent: "")
+            checkoutItem.target = self
+            menu.addItem(checkoutItem)
+
+            menu.addItem(.separator())
+
+            let cherryItem = NSMenuItem(title: "Cherry-Pick Commit", action: #selector(handleCherryPick), keyEquivalent: "")
+            cherryItem.target = self
+            menu.addItem(cherryItem)
+
+            let revertItem = NSMenuItem(title: "Revert Commit", action: #selector(handleRevert), keyEquivalent: "")
+            revertItem.target = self
+            menu.addItem(revertItem)
+        }
+
+        @objc private func handleCopySHA() { if let c = contextCommit { parent.onCopySHA(c) } }
+        @objc private func handleCreateBranch() { if let c = contextCommit { parent.onCreateBranch(c) } }
+        @objc private func handleCheckout() { if let c = contextCommit { parent.onCheckout(c) } }
+        @objc private func handleCherryPick() { if let c = contextCommit { parent.onCherryPick(c) } }
+        @objc private func handleRevert() { if let c = contextCommit { parent.onRevert(c) } }
+    }
+}
+
+// MARK: - Commit Graph AppKit Cell (Direct CoreGraphics Bezier Rails)
+
+private final class CommitGraphCellView: NSTableCellView {
+    private var layoutData: GraphRowLayout?
+    private var isSelectedRow: Bool = false
+    private var onClick: (() -> Void)?
+
+    private let laneSpacing: CGFloat = 13
+    private let graphLeftPad: CGFloat = 14
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        self.wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(layout: GraphRowLayout, isSelected: Bool, onClick: @escaping () -> Void) {
+        self.layoutData = layout
+        self.isSelectedRow = isSelected
+        self.onClick = onClick
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+
+    private func laneX(_ col: Int) -> CGFloat {
+        graphLeftPad + CGFloat(col) * laneSpacing
+    }
+
+    private func laneColor(_ index: Int) -> NSColor {
+        let colors = VeinTheme.graphLaneColors
+        return colors[abs(index) % colors.count]
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let layout = layoutData, let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        // Background
+        if isSelectedRow {
+            VeinTheme.nsSelectedRow.setFill()
+            let insetRect = bounds.insetBy(dx: 6, dy: 2)
+            NSBezierPath(roundedRect: insetRect, xRadius: 7, yRadius: 7).fill()
+        } else {
+            VeinTheme.nsSidebar.setFill()
+            bounds.fill()
+        }
+
+        let midY = bounds.height / 2
+        let topY = bounds.height
+        let bottomY: CGFloat = 0
+
+        ctx.saveGState()
+        ctx.setLineWidth(1.75)
+        ctx.setLineCap(.round)
+
+        // 1. Pass-through active lanes that don't touch this commit
+        let incomingCols = Set(layout.incomingEdges.map { $0.fromColumn })
+        let outgoingStarts = Set(layout.outgoingEdges.map { $0.fromColumn })
+        for (col, colorIdx) in layout.activeColumnsBefore {
+            if col == layout.column || incomingCols.contains(col) { continue }
+            // Keep vertical line straight through the row
+            let x = laneX(col)
+            ctx.setStrokeColor(laneColor(colorIdx).withAlphaComponent(0.65).cgColor)
+            ctx.move(to: CGPoint(x: x, y: topY))
+            ctx.addLine(to: CGPoint(x: x, y: bottomY))
+            ctx.strokePath()
+        }
+        _ = outgoingStarts
+
+        // 2. Incoming edges (top -> commit node)
+        for edge in layout.incomingEdges {
+            let fromX = laneX(edge.fromColumn)
+            let toX = laneX(edge.toColumn)
+            ctx.setStrokeColor(laneColor(edge.colorIndex).cgColor)
+            ctx.move(to: CGPoint(x: fromX, y: topY))
+            if fromX == toX {
+                ctx.addLine(to: CGPoint(x: toX, y: midY))
+            } else {
+                ctx.addCurve(
+                    to: CGPoint(x: toX, y: midY),
+                    control1: CGPoint(x: fromX, y: topY - (topY - midY) * 0.55),
+                    control2: CGPoint(x: toX, y: midY + (topY - midY) * 0.55)
+                )
+            }
+            ctx.strokePath()
+        }
+
+        // 3. Outgoing edges (commit node -> bottom)
+        for edge in layout.outgoingEdges {
+            let fromX = laneX(edge.fromColumn)
+            let toX = laneX(edge.toColumn)
+            ctx.setStrokeColor(laneColor(edge.colorIndex).cgColor)
+            ctx.move(to: CGPoint(x: fromX, y: midY))
+            if fromX == toX {
+                ctx.addLine(to: CGPoint(x: toX, y: bottomY))
+            } else {
+                ctx.addCurve(
+                    to: CGPoint(x: toX, y: bottomY),
+                    control1: CGPoint(x: fromX, y: midY - (midY - bottomY) * 0.55),
+                    control2: CGPoint(x: toX, y: bottomY + (midY - bottomY) * 0.55)
+                )
+            }
+            ctx.strokePath()
+        }
+
+        // 4. Commit dot
+        let nodeX = laneX(layout.column)
+        let nodeColor = laneColor(layout.colorIndex)
+        let radius: CGFloat = layout.isMerge ? 4.2 : 3.6
+        let dotRect = CGRect(x: nodeX - radius, y: midY - radius, width: radius * 2, height: radius * 2)
+
+        // Subtle halo separating node from rails
+        ctx.setFillColor((isSelectedRow ? VeinTheme.nsElevated : VeinTheme.nsSidebar).cgColor)
+        ctx.fillEllipse(in: dotRect.insetBy(dx: -1.8, dy: -1.8))
+
+        if layout.isMerge {
+            ctx.setStrokeColor(nodeColor.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.strokeEllipse(in: dotRect)
+        } else {
+            ctx.setFillColor(nodeColor.cgColor)
+            ctx.fillEllipse(in: dotRect)
+        }
+        ctx.restoreGState()
+
+        // 5. Text & Ref Pills
+        let graphWidth = graphLeftPad + CGFloat(min(layout.maxColumns, 6)) * laneSpacing + 8
+        let contentX = max(graphWidth, 34)
+        let rightPad: CGFloat = 12
+
+        // Top line: optional ref badges + subject
+        var cursorX = contentX
+        let topTextY: CGFloat = 24
+        let maxTopX = bounds.width - rightPad
+
+        for badge in layout.commit.refs.prefix(2) {
+            let pillAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 9.8, weight: .semibold),
+                .foregroundColor: badgeTextColor(for: badge.kind)
+            ]
+            let titleStr = NSString(string: badge.name)
+            let size = titleStr.size(withAttributes: pillAttrs)
+            let pillW = min(size.width + 10, 110)
+            if cursorX + pillW + 40 > maxTopX { break }
+
+            let pillRect = NSRect(x: cursorX, y: topTextY - 1, width: pillW, height: 15.5)
+            badgeBgColor(for: badge.kind).setFill()
+            NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
+
+            titleStr.draw(
+                in: NSRect(x: cursorX + 5, y: topTextY + 0.5, width: pillW - 10, height: 13),
+                withAttributes: pillAttrs
+            )
+            cursorX += pillW + 5
+        }
+
+        let subjectStyle = NSMutableParagraphStyle()
+        subjectStyle.lineBreakMode = .byTruncatingTail
+        let subjectAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.2, weight: isSelectedRow ? .semibold : .medium),
+            .foregroundColor: VeinTheme.nsTextPrimary,
+            .paragraphStyle: subjectStyle
+        ]
+        let subjectW = max(0, maxTopX - cursorX)
+        NSString(string: layout.commit.subject).draw(
+            in: NSRect(x: cursorX, y: topTextY - 1, width: subjectW, height: 16),
+            withAttributes: subjectAttrs
+        )
+
+        // Bottom line: author + relative date + short SHA
+        let metaY: CGFloat = 6
+        let shaAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10.3, weight: .regular),
+            .foregroundColor: VeinTheme.nsTextMuted
+        ]
+        let shaStr = NSString(string: layout.commit.shortHash)
+        let shaW = shaStr.size(withAttributes: shaAttrs).width
+        shaStr.draw(at: NSPoint(x: maxTopX - shaW, y: metaY), withAttributes: shaAttrs)
+
+        let metaStyle = NSMutableParagraphStyle()
+        metaStyle.lineBreakMode = .byTruncatingTail
+        let metaAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.8, weight: .regular),
+            .foregroundColor: VeinTheme.nsTextSecondary,
+            .paragraphStyle: metaStyle
+        ]
+        let metaText = "\(layout.commit.authorName) · \(layout.commit.relativeDate)"
+        let metaW = max(0, maxTopX - shaW - 8 - contentX)
+        NSString(string: metaText).draw(
+            in: NSRect(x: contentX, y: metaY, width: metaW, height: 14),
+            withAttributes: metaAttrs
+        )
+    }
+
+    private func badgeBgColor(for kind: RefBadge.RefBadgeKind) -> NSColor {
+        switch kind {
+        case .head: return VeinTheme.nsAccent.withAlphaComponent(0.24)
+        case .localBranch: return VeinTheme.nsAddText.withAlphaComponent(0.18)
+        case .remoteBranch: return VeinTheme.nsTextSecondary.withAlphaComponent(0.16)
+        case .tag: return VeinTheme.nsModText.withAlphaComponent(0.20)
+        }
+    }
+
+    private func badgeTextColor(for kind: RefBadge.RefBadgeKind) -> NSColor {
+        switch kind {
+        case .head: return VeinTheme.nsAccent
+        case .localBranch: return VeinTheme.nsAddText
+        case .remoteBranch: return VeinTheme.nsTextSecondary
+        case .tag: return VeinTheme.nsModText
+        }
+    }
+}

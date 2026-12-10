@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+Vein.app/
+.DS_Store
+*.xcodeproj
