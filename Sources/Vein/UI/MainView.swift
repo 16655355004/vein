@@ -245,7 +245,7 @@ private struct UnifiedHeaderBar: View {
                         }
 
                         HeaderIconButton(
-                            icon: appState.isSyncing ? "arrow.triangle.2.circlepath" : "arrow.clockwise",
+                            icon: "arrow.clockwise",
                             isSpinning: appState.isSyncing,
                             helpText: "获取远程更新 (⌘R)"
                         ) {
@@ -343,8 +343,8 @@ private struct HeaderIconButton: View {
             HStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 11.5, weight: .medium))
-                    .rotationEffect(.degrees(isSpinning ? 360 : 0))
-                    .animation(isSpinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: isSpinning)
+                    .frame(width: 14, height: 14)
+                    .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: isSpinning)
 
                 if let badge {
                     Text(badge)
@@ -352,8 +352,8 @@ private struct HeaderIconButton: View {
                 }
             }
             .foregroundColor(isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary)
-            .padding(.horizontal, 7)
-            .frame(height: 26)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
             .background(isHovered ? VeinTheme.elevated : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
