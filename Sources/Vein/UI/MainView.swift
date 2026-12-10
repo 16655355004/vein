@@ -225,6 +225,9 @@ private struct UnifiedHeaderBar: View {
 
                 Spacer()
 
+                // 仅在有新版本/下载/校验/待重启时出现的极简更新胶囊，平时完全隐藏保持零噪音
+                UpdateStatusPill()
+
                 // Right Minimal Action Icons
                 if appState.currentRepo != nil {
                     HStack(spacing: 4) {
@@ -327,6 +330,103 @@ private struct UnifiedHeaderBar: View {
         }
         .frame(height: 44)
         .background(VeinTheme.canvas)
+    }
+}
+
+private struct UpdateStatusPill: View {
+    @EnvironmentObject var updater: AppUpdaterService
+
+    var body: some View {
+        switch updater.status {
+        case .available(let release):
+            Button {
+                updater.downloadAndStage(release, silent: false)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 10.5))
+                    Text("更新 v\(release.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(VeinTheme.accent)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(VeinTheme.accent.opacity(0.14))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(VeinTheme.accent.opacity(0.35), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("下载并校验 v\(release.version)")
+
+        case .downloading(_, let progress):
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("下载中 \(Int(progress * 100))%")
+                    .font(.system(size: 10.8, weight: .medium).monospacedDigit())
+                    .foregroundColor(VeinTheme.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(VeinTheme.elevated)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(VeinTheme.hairline, lineWidth: 1))
+
+        case .verifying:
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("校验签名…")
+                    .font(.system(size: 10.8, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(VeinTheme.elevated)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(VeinTheme.hairline, lineWidth: 1))
+
+        case .readyToRestart(let release):
+            Button {
+                updater.applyStagedUpdateAndRestart()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(VeinTheme.addText)
+                        .frame(width: 6, height: 6)
+                    Text("重启更新 v\(release.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(VeinTheme.addText)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(VeinTheme.addText.opacity(0.15))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(VeinTheme.addText.opacity(0.4), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("已完成 SHA-256 与签名校验，点击原子替换并重启")
+
+        case .installing:
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("正在更新…")
+                    .font(.system(size: 10.8, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(VeinTheme.elevated)
+            .clipShape(Capsule())
+
+        default:
+            EmptyView()
+        }
     }
 }
 

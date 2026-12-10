@@ -3,12 +3,13 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Vein"
-APP_BUNDLE="${ROOT_DIR}/${APP_NAME}.app"
+APP_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+APP_BUNDLE="${VEIN_APP_BUNDLE_OVERRIDE:-${ROOT_DIR}/${APP_NAME}.app}"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
-echo "▸ Building ${APP_NAME} (release, optimized)…"
+echo "▸ Building ${APP_NAME} v${APP_VERSION} (release, optimized)…"
 cd "${ROOT_DIR}"
 swift build -c release
 
@@ -21,6 +22,7 @@ fi
 echo "▸ Generating AppIcon.icns…"
 ICONSET_DIR="${ROOT_DIR}/.build/Vein.iconset"
 swift "${ROOT_DIR}/scripts/generate-icon.swift" "${ICONSET_DIR}"
+rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
 
@@ -28,7 +30,7 @@ echo "▸ Assembling ${APP_BUNDLE}…"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-cat > "${CONTENTS}/Info.plist" << 'EOF'
+cat > "${CONTENTS}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -50,9 +52,9 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -63,8 +65,39 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
 </plist>
 EOF
 
-# Ad-hoc code sign so macOS runs it cleanly without Gatekeeper hiccups
-codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+# 优先使用稳定签名证书，确保自动更新后签名/Team ID 校验一致且权限不丢失
+resolve_signing_identity() {
+    if [[ -n "${VEIN_CODESIGN_IDENTITY:-}" ]]; then
+        echo "${VEIN_CODESIGN_IDENTITY}"
+        return
+    fi
 
+    local identities
+    identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+
+    local hash=""
+    hash="$(echo "${identities}" | awk '/"Developer ID Application:/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then echo "${hash}"; return; fi
+
+    hash="$(echo "${identities}" | awk '/"Apple Development:/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then echo "${hash}"; return; fi
+
+    hash="$(echo "${identities}" | awk '/"Vein/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then echo "${hash}"; return; fi
+
+    echo "-"
+}
+
+SIGN_IDENTITY="$(resolve_signing_identity)"
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+else
+    echo "▸ Signing with certificate (${SIGN_IDENTITY})…"
+    if ! codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"; then
+        codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+    fi
+fi
+
+touch "${APP_BUNDLE}"
 SIZE="$(du -sh "${APP_BUNDLE}" | awk '{print $1}')"
 echo "✓ Built ${APP_BUNDLE} (${SIZE})"

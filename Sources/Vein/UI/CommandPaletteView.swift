@@ -20,6 +20,26 @@ struct CommandPaletteOverlay: View {
     private var allActions: [PaletteAction] {
         var items: [PaletteAction] = []
 
+        if let ready = appState.updater.readyRelease {
+            items.append(PaletteAction(
+                id: "updater-restart",
+                title: "重启并更新到 v\(ready.version)",
+                subtitle: "已完成 SHA-256 与签名校验，立即平滑升级",
+                icon: "arrow.triangle.2.circlepath.circle.fill",
+                shortcut: nil,
+                perform: { appState.updater.applyStagedUpdateAndRestart() }
+            ))
+        } else if let available = appState.updater.availableRelease {
+            items.append(PaletteAction(
+                id: "updater-download",
+                title: "下载新版本 v\(available.version)",
+                subtitle: "从 GitHub Releases 下载并校验更新包",
+                icon: "arrow.down.circle",
+                shortcut: nil,
+                perform: { appState.updater.downloadAndStage(available, silent: false) }
+            ))
+        }
+
         if appState.currentRepo != nil {
             items.append(PaletteAction(
                 id: "tab-changes", title: "切换到「变更」视图", subtitle: "查看工作区修改与暂存",
@@ -92,6 +112,15 @@ struct CommandPaletteOverlay: View {
             id: "open-repo", title: "打开仓库…", subtitle: "浏览并选择一个本地 Git 文件夹",
             icon: "folder.badge.plus", shortcut: "⌘O",
             perform: { appState.openRepositoryDialog() }
+        ))
+
+        items.append(PaletteAction(
+            id: "check-updates",
+            title: "检查更新",
+            subtitle: "当前版本 v\(appState.updater.currentVersion)",
+            icon: "sparkles",
+            shortcut: nil,
+            perform: { appState.updater.checkForUpdates(userInitiated: true) }
         ))
 
         items.append(PaletteAction(

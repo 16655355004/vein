@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class AppState: ObservableObject {
     // MARK: - Workspace & Navigation
+    let updater = AppUpdaterService()
     @Published var currentRepo: RepositoryInfo?
     @Published var recentRepos: [RepositoryInfo] = []
     @Published var activeTab: AppTab = .changes
@@ -66,6 +67,13 @@ final class AppState: ObservableObject {
 
     init() {
         loadPreferences()
+        updater.onStatusToast = { [weak self] message, isError in
+            self?.showToast(message, isError: isError)
+        }
+        updater.onBeforeRelaunchTerminate = { [weak self] in
+            self?.fileWatcher?.stop()
+        }
+        updater.start()
         if let savedPath = UserDefaults.standard.string(forKey: Self.lastRepoKey),
            FileManager.default.fileExists(atPath: savedPath),
            let root = GitRunner.findRepoRoot(from: URL(fileURLWithPath: savedPath)) {

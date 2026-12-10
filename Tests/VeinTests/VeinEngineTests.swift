@@ -107,4 +107,28 @@ final class VeinEngineTests: XCTestCase {
         XCTAssertEqual(commits.count, 1)
         XCTAssertEqual(commits[0].subject, "Initial commit")
     }
+
+    func testUpdaterVersionAndSecurityChecks() throws {
+        XCTAssertTrue(AppUpdaterService.isVersion("v1.0.1", newerThan: "1.0.0"))
+        XCTAssertTrue(AppUpdaterService.isVersion("1.2.0", newerThan: "1.1.9"))
+        XCTAssertFalse(AppUpdaterService.isVersion("1.0.0", newerThan: "1.0.0"))
+        XCTAssertFalse(AppUpdaterService.isVersion("0.9.9", newerThan: "1.0.0"))
+
+        let trustedZip = URL(string: "https://github.com/16655355004/vein/releases/download/v1.0.0/Vein-1.0.0.zip")!
+        let trustedCDN = URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")!
+        let untrustedRepo = URL(string: "https://github.com/evil/vein/releases/download/v1.0.0/Vein-1.0.0.zip")!
+        let untrustedHTTP = URL(string: "http://github.com/16655355004/vein/releases/download/v1.0.0/Vein-1.0.0.zip")!
+
+        XCTAssertTrue(AppUpdaterService.isTrustedGitHubReleaseURL(trustedZip))
+        XCTAssertTrue(AppUpdaterService.isTrustedGitHubReleaseURL(trustedCDN))
+        XCTAssertFalse(AppUpdaterService.isTrustedGitHubReleaseURL(untrustedRepo))
+        XCTAssertFalse(AppUpdaterService.isTrustedGitHubReleaseURL(untrustedHTTP))
+
+        // Verify SHA-256 computation
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vein-sha-\(UUID().uuidString).txt")
+        try Data("hello".utf8).write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let sha = try AppUpdaterService.computeFileSHA256(at: tmp)
+        XCTAssertEqual(sha, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+    }
 }

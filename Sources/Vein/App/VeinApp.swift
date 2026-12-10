@@ -10,6 +10,7 @@ struct VeinApp: App {
         WindowGroup {
             MainView()
                 .environmentObject(appState)
+                .environmentObject(appState.updater)
                 .frame(minWidth: 860, minHeight: 560)
                 .onAppear {
                     appState.applyWindowAppearance()
@@ -25,6 +26,18 @@ struct VeinApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 780)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    appState.updater.checkForUpdates(userInitiated: true)
+                }
+                Toggle("自动检查并下载更新", isOn: Binding(
+                    get: { appState.updater.autoCheckEnabled },
+                    set: { appState.updater.autoCheckEnabled = $0 }
+                ))
+                Divider()
+                Text("当前版本 v\(appState.updater.currentVersion)")
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("打开仓库…") {
                     appState.openRepositoryDialog()

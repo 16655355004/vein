@@ -1,5 +1,9 @@
 .build/
 .swiftpm/
+Package.resolved
 Vein.app/
+*.dmg
+*.zip
+*.sha256
 .DS_Store
 *.xcodeproj
