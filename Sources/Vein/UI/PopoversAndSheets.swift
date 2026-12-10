@@ -8,9 +8,9 @@ struct RepoSwitcherPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("REPOSITORIES")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.8)
+                Text("仓库列表")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .tracking(0.5)
                     .foregroundColor(VeinTheme.textMuted)
                 Spacer()
                 Button {
@@ -20,7 +20,7 @@ struct RepoSwitcherPopover: View {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("Open…")
+                        Text("打开…")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundColor(VeinTheme.accent)
@@ -35,7 +35,7 @@ struct RepoSwitcherPopover: View {
             ScrollView {
                 VStack(spacing: 2) {
                     if appState.recentRepos.isEmpty {
-                        Text("No recent repositories")
+                        Text("暂无最近打开的仓库")
                             .font(.system(size: 12))
                             .foregroundColor(VeinTheme.textMuted)
                             .padding(16)
@@ -85,7 +85,7 @@ struct RepoSwitcherPopover: View {
                     appState.isRepoPopoverOpen = false
                     appState.revealInFinder()
                 } label: {
-                    Label("Finder", systemImage: "folder")
+                    Label("访达", systemImage: "folder")
                         .font(.system(size: 11.2))
                         .foregroundColor(VeinTheme.textSecondary)
                 }
@@ -95,7 +95,7 @@ struct RepoSwitcherPopover: View {
                     appState.isRepoPopoverOpen = false
                     appState.openInTerminal()
                 } label: {
-                    Label("Terminal", systemImage: "terminal")
+                    Label("终端", systemImage: "terminal")
                         .font(.system(size: 11.2))
                         .foregroundColor(VeinTheme.textSecondary)
                 }
@@ -107,7 +107,7 @@ struct RepoSwitcherPopover: View {
                     appState.isRepoPopoverOpen = false
                     appState.initializeRepositoryDialog()
                 } label: {
-                    Text("Init New…")
+                    Text("初始化新仓库…")
                         .font(.system(size: 11.2))
                         .foregroundColor(VeinTheme.textSecondary)
                 }
@@ -129,8 +129,8 @@ struct BranchAndStashPopover: View {
     @State private var section: SectionTab = .branches
 
     enum SectionTab: String, CaseIterable {
-        case branches = "Branches"
-        case stashes = "Stashes"
+        case branches = "分支"
+        case stashes = "贮藏"
     }
 
     private var filteredBranches: [BranchInfo] {
@@ -182,7 +182,7 @@ struct BranchAndStashPopover: View {
                         HStack(spacing: 3) {
                             Image(systemName: "plus")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("New")
+                            Text("新建")
                                 .font(.system(size: 11.2, weight: .medium))
                         }
                         .foregroundColor(VeinTheme.accent)
@@ -196,7 +196,7 @@ struct BranchAndStashPopover: View {
                         HStack(spacing: 3) {
                             Image(systemName: "tray.and.arrow.down")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("Stash")
+                            Text("贮藏")
                                 .font(.system(size: 11.2, weight: .medium))
                         }
                         .foregroundColor(appState.status.hasChanges ? VeinTheme.accent : VeinTheme.textMuted)
@@ -212,7 +212,7 @@ struct BranchAndStashPopover: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundColor(VeinTheme.textMuted)
-                    TextField("Filter branches…", text: $filter)
+                    TextField("搜索分支…", text: $filter)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundColor(VeinTheme.textPrimary)
@@ -244,10 +244,10 @@ struct BranchAndStashPopover: View {
             } else {
                 if appState.stashes.isEmpty {
                     VStack(spacing: 6) {
-                        Text("No stashes")
+                        Text("暂无贮藏")
                             .font(.system(size: 12.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
-                        Text("Temporarily shelve work with ⌥⌘S")
+                        Text("按 ⌥⌘S 可临时贮藏当前改动")
                             .font(.system(size: 11))
                             .foregroundColor(VeinTheme.textMuted)
                     }
@@ -268,11 +268,11 @@ struct BranchAndStashPopover: View {
                                             .foregroundColor(VeinTheme.textMuted)
                                     }
                                     Spacer()
-                                    Button("Pop") { appState.popStash(stash) }
+                                    Button("弹出") { appState.popStash(stash) }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.8, weight: .medium))
                                         .foregroundColor(VeinTheme.accent)
-                                    Button("Drop") { appState.dropStash(stash) }
+                                    Button("删除") { appState.dropStash(stash) }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.8, weight: .medium))
                                         .foregroundColor(VeinTheme.delText)
@@ -316,7 +316,7 @@ private struct BranchRowItem: View {
 
             if !branch.isCurrent && isHovered {
                 HStack(spacing: 4) {
-                    Button("Merge") {
+                    Button("合并") {
                         appState.mergeBranch(branch)
                     }
                     .buttonStyle(.plain)
@@ -368,17 +368,17 @@ struct NewBranchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("New Branch")
+            Text("新建分支")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(VeinTheme.textPrimary)
 
             if let start = appState.newBranchStartPoint {
-                Text("Starting from commit \(String(start.prefix(7)))")
+                Text("基于提交 \(String(start.prefix(7))) 创建")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(VeinTheme.textSecondary)
             }
 
-            TextField("feature/minimal-ui", text: $name)
+            TextField("feature/new-branch", text: $name)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundColor(VeinTheme.textPrimary)
@@ -397,12 +397,12 @@ struct NewBranchSheet: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") {
+                Button("取消") {
                     appState.isNewBranchSheetOpen = false
                 }
                 .keyboardShortcut(.escape, modifiers: [])
 
-                Button("Create & Switch") {
+                Button("创建并切换") {
                     submit()
                 }
                 .keyboardShortcut(.return, modifiers: [])

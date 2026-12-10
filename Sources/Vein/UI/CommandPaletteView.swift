@@ -21,34 +21,34 @@ struct CommandPaletteOverlay: View {
 
         if appState.currentRepo != nil {
             items.append(PaletteAction(
-                id: "tab-changes", title: "Go to Changes", subtitle: "Working tree & staging",
+                id: "tab-changes", title: "切换到「变更」视图", subtitle: "查看工作区修改与暂存",
                 icon: "doc.badge.plus", shortcut: "⌘1",
                 perform: { appState.activeTab = .changes }
             ))
             items.append(PaletteAction(
-                id: "tab-history", title: "Go to History", subtitle: "Commit graph & inspector",
+                id: "tab-history", title: "切换到「历史」视图", subtitle: "查看提交图谱与详情",
                 icon: "clock", shortcut: "⌘2",
                 perform: { appState.activeTab = .history }
             ))
             items.append(PaletteAction(
                 id: "diff-toggle",
-                title: "Switch Diff to \(appState.diffDisplayMode == .unified ? "Split" : "Unified")",
-                subtitle: "Toggle side-by-side or unified diff",
+                title: "切换对比模式为「\(appState.diffDisplayMode == .unified ? "分栏" : "统一")」",
+                subtitle: "在统一视图与左右分栏间切换",
                 icon: "rectangle.split.2x1", shortcut: "⌘D",
                 perform: { appState.toggleDiffDisplayMode() }
             ))
             items.append(PaletteAction(
-                id: "stage-all", title: "Stage All Changes", subtitle: "git add -A",
+                id: "stage-all", title: "暂存全部改动", subtitle: "git add -A",
                 icon: "plus.circle", shortcut: "⇧⌘A",
                 perform: { appState.stageAll() }
             ))
             items.append(PaletteAction(
-                id: "unstage-all", title: "Unstage All Changes", subtitle: "git reset HEAD",
+                id: "unstage-all", title: "取消全部暂存", subtitle: "git reset HEAD",
                 icon: "minus.circle", shortcut: nil,
                 perform: { appState.unstageAll() }
             ))
             items.append(PaletteAction(
-                id: "new-branch", title: "Create New Branch…", subtitle: "Branch from current HEAD",
+                id: "new-branch", title: "新建分支…", subtitle: "从当前位置创建并切换分支",
                 icon: "arrow.triangle.branch", shortcut: "⌘B",
                 perform: {
                     appState.newBranchStartPoint = nil
@@ -56,50 +56,50 @@ struct CommandPaletteOverlay: View {
                 }
             ))
             items.append(PaletteAction(
-                id: "fetch", title: "Fetch Remote Updates", subtitle: "git fetch --all --prune",
+                id: "fetch", title: "获取远程更新", subtitle: "git fetch --all --prune",
                 icon: "arrow.clockwise", shortcut: "⌘R",
                 perform: { appState.fetch() }
             ))
             items.append(PaletteAction(
-                id: "pull", title: "Pull Latest Changes", subtitle: "git pull --ff-only",
+                id: "pull", title: "拉取最新代码", subtitle: "git pull --ff-only",
                 icon: "arrow.down.circle", shortcut: "⇧⌘P",
                 perform: { appState.pull() }
             ))
             items.append(PaletteAction(
-                id: "push", title: "Push Current Branch", subtitle: "git push",
+                id: "push", title: "推送当前分支", subtitle: "git push",
                 icon: "arrow.up.circle", shortcut: "⌘P",
                 perform: { appState.push() }
             ))
             items.append(PaletteAction(
-                id: "stash", title: "Stash Working Changes", subtitle: "git stash push -u",
+                id: "stash", title: "贮藏当前改动", subtitle: "git stash push -u",
                 icon: "tray.and.arrow.down", shortcut: "⌥⌘S",
                 perform: { appState.stashChanges() }
             ))
             items.append(PaletteAction(
-                id: "terminal", title: "Open Repository in Terminal", subtitle: appState.currentRepo?.name ?? "",
+                id: "terminal", title: "在终端中打开仓库", subtitle: appState.currentRepo?.name ?? "",
                 icon: "terminal", shortcut: nil,
                 perform: { appState.openInTerminal() }
             ))
             items.append(PaletteAction(
-                id: "finder", title: "Reveal Repository in Finder", subtitle: appState.currentRepo?.name ?? "",
+                id: "finder", title: "在访达中显示仓库", subtitle: appState.currentRepo?.name ?? "",
                 icon: "folder", shortcut: nil,
                 perform: { appState.revealInFinder() }
             ))
         }
 
         items.append(PaletteAction(
-            id: "open-repo", title: "Open Repository…", subtitle: "Browse for a Git folder",
+            id: "open-repo", title: "打开仓库…", subtitle: "浏览并选择一个本地 Git 文件夹",
             icon: "folder.badge.plus", shortcut: "⌘O",
             perform: { appState.openRepositoryDialog() }
         ))
 
         items.append(PaletteAction(
-            id: "theme-dark", title: "Theme: Obsidian (Dark)", subtitle: "Deep matte dark canvas",
+            id: "theme-dark", title: "外观：曜石黑", subtitle: "深邃极简暗色主题",
             icon: "moon.fill", shortcut: nil,
             perform: { appState.appearance = .dark }
         ))
         items.append(PaletteAction(
-            id: "theme-light", title: "Theme: Alabaster (Light)", subtitle: "Crisp high-contrast light canvas",
+            id: "theme-light", title: "外观：雪花白", subtitle: "清透高对比浅色主题",
             icon: "sun.max.fill", shortcut: nil,
             perform: { appState.appearance = .light }
         ))
@@ -108,8 +108,8 @@ struct CommandPaletteOverlay: View {
         for branch in appState.branches where !branch.isCurrent {
             items.append(PaletteAction(
                 id: "branch-\(branch.fullName)",
-                title: "Checkout \(branch.name)",
-                subtitle: branch.isRemote ? "Remote branch" : "Local branch",
+                title: "切换分支：\(branch.name)",
+                subtitle: branch.isRemote ? "远程分支" : "本地分支",
                 icon: branch.isRemote ? "cloud" : "arrow.triangle.branch",
                 shortcut: nil,
                 perform: { appState.checkoutBranch(branch) }
@@ -120,7 +120,7 @@ struct CommandPaletteOverlay: View {
         for repo in appState.recentRepos where repo.path != appState.currentRepo?.path {
             items.append(PaletteAction(
                 id: "repo-\(repo.path)",
-                title: "Switch to \(repo.name)",
+                title: "切换仓库：\(repo.name)",
                 subtitle: repo.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                 icon: "folder",
                 shortcut: nil,
@@ -151,7 +151,7 @@ struct CommandPaletteOverlay: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundColor(VeinTheme.accent)
 
-                    TextField("Type a command, branch, or repository…", text: $query)
+                    TextField("输入命令、分支名或仓库名…", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundColor(VeinTheme.textPrimary)

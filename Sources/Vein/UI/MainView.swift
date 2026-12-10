@@ -85,7 +85,7 @@ struct MainView: View {
                 .environmentObject(appState)
         }
         .confirmationDialog(
-            "Discard changes in \(appState.filePendingDiscard?.fileName ?? "")?",
+            "确认放弃 \(appState.filePendingDiscard?.fileName ?? "") 的改动？",
             isPresented: Binding(
                 get: { appState.filePendingDiscard != nil },
                 set: { if !$0 { appState.filePendingDiscard = nil } }
@@ -93,18 +93,18 @@ struct MainView: View {
             titleVisibility: .visible
         ) {
             if let file = appState.filePendingDiscard {
-                Button(file.kind == .untracked ? "Move to Trash" : "Discard Changes", role: .destructive) {
+                Button(file.kind == .untracked ? "移到废纸篓" : "放弃改动", role: .destructive) {
                     appState.executeDiscard(file)
                 }
             }
-            Button("Cancel", role: .cancel) {
+            Button("取消", role: .cancel) {
                 appState.filePendingDiscard = nil
             }
         } message: {
             if let file = appState.filePendingDiscard {
                 Text(file.kind == .untracked
-                     ? "This untracked file will be moved to Trash."
-                     : "Unstaged edits to \(file.path) will be permanently reverted.")
+                     ? "该未跟踪文件将被移至废纸篓。"
+                     : "将永久还原 \(file.path) 中未暂存的修改。")
             }
         }
     }
@@ -146,7 +146,7 @@ private struct UnifiedHeaderBar: View {
                         Image(systemName: "folder")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
-                        Text(appState.currentRepo?.name ?? "Open Repository")
+                        Text(appState.currentRepo?.name ?? "打开仓库")
                             .font(.system(size: 12.2, weight: .semibold))
                             .foregroundColor(VeinTheme.textPrimary)
                             .lineLimit(1)
@@ -231,7 +231,7 @@ private struct UnifiedHeaderBar: View {
                         HeaderIconButton(
                             icon: "arrow.down",
                             badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
-                            helpText: "Pull (⇧⌘P)"
+                            helpText: "拉取 (⇧⌘P)"
                         ) {
                             appState.pull()
                         }
@@ -239,7 +239,7 @@ private struct UnifiedHeaderBar: View {
                         HeaderIconButton(
                             icon: "arrow.up",
                             badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
-                            helpText: "Push (⌘P)"
+                            helpText: "推送 (⌘P)"
                         ) {
                             appState.push()
                         }
@@ -247,7 +247,7 @@ private struct UnifiedHeaderBar: View {
                         HeaderIconButton(
                             icon: appState.isSyncing ? "arrow.triangle.2.circlepath" : "arrow.clockwise",
                             isSpinning: appState.isSyncing,
-                            helpText: "Fetch & Refresh (⌘R)"
+                            helpText: "获取远程更新 (⌘R)"
                         ) {
                             appState.fetch()
                         }
@@ -279,7 +279,7 @@ private struct UnifiedHeaderBar: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("Command Palette (⌘K)")
+                        .help("命令面板 (⌘K)")
                     }
                 }
             }
@@ -411,7 +411,7 @@ private struct WelcomeEmptyView: View {
                     .tracking(-0.4)
                     .foregroundColor(VeinTheme.textPrimary)
 
-                Text("Native Git for macOS — effortless speed, zero clutter.")
+                Text("原生 macOS Git 客户端 — 极致性能，极简界面。")
                     .font(.system(size: 13))
                     .foregroundColor(VeinTheme.textSecondary)
             }
@@ -423,7 +423,7 @@ private struct WelcomeEmptyView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "folder")
                             .font(.system(size: 11.5))
-                        Text("Open Repository")
+                        Text("打开仓库")
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundColor(.white)
@@ -437,7 +437,7 @@ private struct WelcomeEmptyView: View {
                 Button {
                     appState.initializeRepositoryDialog()
                 } label: {
-                    Text("Initialize New…")
+                    Text("初始化新仓库…")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(VeinTheme.textPrimary)
                         .padding(.horizontal, 14)
@@ -454,9 +454,9 @@ private struct WelcomeEmptyView: View {
 
             if !appState.recentRepos.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("RECENT")
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(0.8)
+                    Text("最近打开")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .tracking(0.5)
                         .foregroundColor(VeinTheme.textMuted)
                         .padding(.horizontal, 8)
 
@@ -489,7 +489,7 @@ private struct WelcomeEmptyView: View {
                 .padding(.top, 8)
             }
 
-            Text("Or drop any Git folder onto this window")
+            Text("或直接将任意 Git 文件夹拖入此窗口")
                 .font(.system(size: 11.2))
                 .foregroundColor(VeinTheme.textMuted)
 

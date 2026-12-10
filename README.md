@@ -1,40 +1,39 @@
 # Vein
 
-A hyper-fast, ultra-minimalist native Git client for macOS.
+面向 macOS 的极致性能、极简美学原生 Git 客户端（纯中文界面）。
 
-Built purely with **Swift, AppKit, SwiftUI, CoreGraphics, and FSEvents** — zero Electron, zero WebView, zero third-party dependencies.
+基于纯原生 **Swift + AppKit + SwiftUI + CoreGraphics + FSEvents** 构建 —— 零 Electron、零 WebView、零第三方依赖。
 
-## Highlights
+## 核心特性
 
-- **Extreme Performance**
-  - **120Hz Virtualized Diff Viewer** (`NSTableView` + direct CoreGraphics drawing) supporting both **Unified** and **Split** modes
-  - **120Hz Topological Commit Graph** drawn directly with CoreGraphics Bezier rails
-  - **Native `FSEvents` Watcher** with Git-noise filtering & 140ms coalescing debounce
-  - **Parallel Async Git Engine** (`--porcelain=v2 -z`, non-blocking concurrent stdout/stderr pipes, LRU diff cache)
-  - **Single-Pass Syntax Highlighter** + **Intra-line Word Diff Highlighting**
-- **Surgical Staging**
-  - File-level Stage / Unstage / Discard
-  - **Hunk-level** Stage / Unstage / Discard
-  - **Line-level** Stage / Unstage (click or Shift-click diff lines, then click `Stage N Lines`)
-- **Minimalist Keyboard-First Workflow**
-  - `⌘K` — Raycast-style Command Palette (commands, instant branch checkout, repo switcher, theme switch)
-  - `⌘1` / `⌘2` — Changes / History
-  - `⌘D` — Toggle Unified / Split Diff
-  - `⌘↩` — Commit (with optional Amend)
-  - `⌘O` — Open Repository (or drag & drop a Git folder onto the window)
-  - `⌘B` — New Branch
-  - `⌥⌘S` — Stash Working Changes
-  - `⌘R` / `⌘P` / `⇧⌘P` — Fetch / Push / Pull
+- **极致性能**
+  - **120Hz 虚拟化差异视图**（`NSTableView` + 直接 CoreGraphics 绘制），支持 **统一 / 分栏** 双模式
+  - **120Hz 拓扑提交图谱**，直接用 CoreGraphics 绘制抗锯齿贝塞尔分支轨道
+  - **原生 `FSEvents` 实时监听**，智能过滤噪音并防抖聚合
+  - **并发异步 Git 引擎**（`--porcelain=v2 -z`、无死锁并发管道读取、LRU 差异缓存）
+  - **单遍无正则语法高亮** + **行内词级差异高亮**
+- **精细暂存**
+  - 文件级暂存 / 取消暂存 / 放弃改动
+  - **代码块（Hunk）级** 暂存 / 取消暂存 / 放弃
+  - **行级** 暂存 / 取消暂存（点击或 Shift+点击任意增删行）
+- **键盘优先极简交互**
+  - `⌘K` — 命令面板（命令、快速切分支、切仓库、切外观）
+  - `⌘1` / `⌘2` — 变更 / 历史
+  - `⌘D` — 切换统一 / 分栏对比
+  - `⌘↩` — 提交 / 修订上次提交
+  - `⌘O` — 打开本地仓库（也可直接拖入文件夹）
+  - `⌘B` — 新建分支
+  - `⌥⌘S` — 贮藏当前改动
+  - `⌘R` / `⌘P` / `⇧⌘P` — 获取 / 推送 / 拉取
 
-## Build & Run
+## 构建与运行
 
 ```bash
-chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open Vein.app
 ```
 
-Run tests:
+运行测试：
 
 ```bash
 swift test

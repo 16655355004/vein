@@ -26,19 +26,19 @@ struct VeinApp: App {
         .defaultSize(width: 1200, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Repository…") {
+                Button("打开仓库…") {
                     appState.openRepositoryDialog()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
-                Button("Initialize Repository…") {
+                Button("初始化新仓库…") {
                     appState.initializeRepositoryDialog()
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             }
 
-            CommandMenu("Git") {
-                Button("Command Palette") {
+            CommandMenu("仓库") {
+                Button("命令面板") {
                     withAnimation(.easeOut(duration: 0.12)) {
                         appState.isCommandPaletteOpen.toggle()
                     }
@@ -47,20 +47,20 @@ struct VeinApp: App {
 
                 Divider()
 
-                Button("Changes View") { appState.activeTab = .changes }
+                Button("变更视图") { appState.activeTab = .changes }
                     .keyboardShortcut("1", modifiers: [.command])
-                Button("History View") { appState.activeTab = .history }
+                Button("历史图谱") { appState.activeTab = .history }
                     .keyboardShortcut("2", modifiers: [.command])
-                Button("Toggle Unified / Split Diff") { appState.toggleDiffDisplayMode() }
+                Button("切换统一 / 分栏对比") { appState.toggleDiffDisplayMode() }
                     .keyboardShortcut("d", modifiers: [.command])
 
                 Divider()
 
-                Button("Stage All Changes") { appState.stageAll() }
+                Button("暂存全部改动") { appState.stageAll() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("Stash Changes") { appState.stashChanges() }
+                Button("贮藏当前改动") { appState.stashChanges() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
-                Button("New Branch…") {
+                Button("新建分支…") {
                     appState.newBranchStartPoint = nil
                     appState.isNewBranchSheetOpen = true
                 }
@@ -68,15 +68,15 @@ struct VeinApp: App {
 
                 Divider()
 
-                Button("Fetch & Refresh") { appState.fetch() }
+                Button("获取远程更新") { appState.fetch() }
                     .keyboardShortcut("r", modifiers: [.command])
-                Button("Push") { appState.push() }
+                Button("推送") { appState.push() }
                     .keyboardShortcut("p", modifiers: [.command])
-                Button("Pull") { appState.pull() }
+                Button("拉取") { appState.pull() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
             }
 
-            CommandMenu("Appearance") {
+            CommandMenu("外观") {
                 ForEach(AppAppearance.allCases) { mode in
                     Button(mode.label) {
                         appState.appearance = mode

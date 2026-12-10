@@ -299,7 +299,7 @@ actor GitRepository {
             let authorName = String(fields[3])
             let authorEmail = String(fields[4])
             let timestamp = Date(timeIntervalSince1970: TimeInterval(fields[5]) ?? 0)
-            let relativeDate = String(fields[6])
+            let relativeDate = Self.formatChineseRelativeDate(timestamp)
             let subject = String(fields[7])
             let refs = parseDecorations(String(fields[8]))
 
@@ -725,7 +725,7 @@ actor GitRepository {
 
     func loadStashes() async throws -> [StashEntry] {
         let res = try await runner.run(
-            ["stash", "list", "--format=%gd%x1f%cr%x1f%gs"],
+            ["stash", "list", "--format=%gd%x1f%at%x1f%gs"],
             in: rootURL,
             allowFailure: true
         )
@@ -736,7 +736,8 @@ actor GitRepository {
             let parts = line.split(separator: "\u{1F}", omittingEmptySubsequences: false)
             guard parts.count >= 3 else { continue }
             let ref = String(parts[0])
-            let relDate = String(parts[1])
+            let date = Date(timeIntervalSince1970: TimeInterval(parts[1]) ?? 0)
+            let relDate = Self.formatChineseRelativeDate(date)
             let rawMsg = String(parts[2])
 
             var branch: String? = nil
@@ -795,7 +796,22 @@ actor GitRepository {
         _ = try await GitRunner.shared.run(["init"], in: url)
     }
 
-    // MARK: - Fast Byte Splitting
+    // MARK: - Chinese Relative Time & Fast Byte Splitting
+
+    private static func formatChineseRelativeDate(_ date: Date) -> String {
+        let seconds = max(0, Int(Date().timeIntervalSince(date)))
+        if seconds < 60 { return "刚刚" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes) 分钟前" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours) 小时前" }
+        let days = hours / 24
+        if days < 30 { return "\(days) 天前" }
+        let months = days / 30
+        if months < 12 { return "\(months) 个月前" }
+        let years = days / 365
+        return "\(years) 年前"
+    }
 
     private func splitByNullByte(_ data: Data) -> [String] {
         guard !data.isEmpty else { return [] }

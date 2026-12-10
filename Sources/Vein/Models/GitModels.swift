@@ -9,8 +9,8 @@ enum AppTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .changes: return "Changes"
-        case .history: return "History"
+        case .changes: return "变更"
+        case .history: return "历史"
         }
     }
 }
@@ -22,8 +22,8 @@ enum DiffDisplayMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .unified: return "Unified"
-        case .split: return "Split"
+        case .unified: return "统一"
+        case .split: return "分栏"
         }
     }
 }
@@ -36,9 +36,9 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .system: return "System"
-        case .dark: return "Obsidian"
-        case .light: return "Alabaster"
+        case .system: return "跟随系统"
+        case .dark: return "曜石黑"
+        case .light: return "雪花白"
         }
     }
 }
@@ -80,10 +80,10 @@ enum RepoOperationState: Equatable {
     var badgeText: String? {
         switch self {
         case .clean: return nil
-        case .merging: return "MERGING"
-        case .rebasing: return "REBASING"
-        case .cherryPicking: return "CHERRY-PICK"
-        case .reverting: return "REVERTING"
+        case .merging: return "合并中"
+        case .rebasing: return "变基中"
+        case .cherryPicking: return "拣选中"
+        case .reverting: return "还原中"
         }
     }
 }
@@ -104,14 +104,14 @@ enum ChangeKind: String, Hashable {
 
     var description: String {
         switch self {
-        case .modified: return "Modified"
-        case .added: return "Added"
-        case .deleted: return "Deleted"
-        case .renamed: return "Renamed"
-        case .copied: return "Copied"
-        case .untracked: return "Untracked"
-        case .unmerged: return "Conflict"
-        case .typeChanged: return "Type Changed"
+        case .modified: return "已修改"
+        case .added: return "已新增"
+        case .deleted: return "已删除"
+        case .renamed: return "重命名"
+        case .copied: return "已复制"
+        case .untracked: return "未跟踪"
+        case .unmerged: return "有冲突"
+        case .typeChanged: return "类型变更"
         }
     }
 }

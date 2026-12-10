@@ -13,9 +13,9 @@ struct ChangesView: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             if !appState.status.staged.isEmpty {
                                 ChangeSectionHeader(
-                                    title: "STAGED",
+                                    title: "已暂存",
                                     count: appState.status.staged.count,
-                                    actionLabel: "Unstage All",
+                                    actionLabel: "取消全部",
                                     onAction: { appState.unstageAll() }
                                 )
                                 ForEach(appState.status.staged) { file in
@@ -31,9 +31,9 @@ struct ChangesView: View {
 
                             if !appState.status.unstaged.isEmpty {
                                 ChangeSectionHeader(
-                                    title: "CHANGES",
+                                    title: "未暂存",
                                     count: appState.status.unstaged.count,
-                                    actionLabel: "Stage All",
+                                    actionLabel: "暂存全部",
                                     onAction: { appState.stageAll() }
                                 )
                                 .padding(.top, appState.status.staged.isEmpty ? 0 : 10)
@@ -161,7 +161,7 @@ private struct FileChangeRow: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help("Discard changes")
+                        .help("放弃改动")
                     }
 
                     Button(action: onToggleStage) {
@@ -173,7 +173,7 @@ private struct FileChangeRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help(file.isStaged ? "Unstage file" : "Stage file")
+                    .help(file.isStaged ? "取消暂存" : "暂存文件")
                 }
             } else if let adds = file.additions, let dels = file.deletions, (adds > 0 || dels > 0) {
                 HStack(spacing: 4) {
@@ -201,9 +201,9 @@ private struct FileChangeRow: View {
         .onHover { isHovered = $0 }
         .onTapGesture { onSelect() }
         .contextMenu {
-            Button(file.isStaged ? "Unstage File" : "Stage File") { onToggleStage() }
+            Button(file.isStaged ? "取消暂存" : "暂存文件") { onToggleStage() }
             if !file.isStaged {
-                Button("Discard Changes…", role: .destructive) { onDiscard() }
+                Button("放弃改动…", role: .destructive) { onDiscard() }
             }
         }
     }
@@ -218,10 +218,10 @@ private struct CleanWorkingTreeState: View {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 28, weight: .ultraLight))
                 .foregroundColor(VeinTheme.textMuted)
-            Text("Working tree clean")
+            Text("工作区很干净")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(VeinTheme.textSecondary)
-            Text("Edits appear here live")
+            Text("文件修改后会在此实时显示")
                 .font(.system(size: 11.2))
                 .foregroundColor(VeinTheme.textMuted)
             Spacer()
@@ -244,7 +244,7 @@ private struct CommitComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if appState.commitMessage.isEmpty {
-                    Text(appState.isAmend ? "Amend commit message…" : "Commit summary…")
+                    Text(appState.isAmend ? "修订上一次提交说明…" : "输入提交说明…")
                         .font(.system(size: 12.2))
                         .foregroundColor(VeinTheme.textMuted)
                         .padding(.horizontal, 9)
@@ -272,7 +272,7 @@ private struct CommitComposerView: View {
                     get: { appState.isAmend },
                     set: { appState.toggleAmend($0) }
                 )) {
-                    Text("Amend")
+                    Text("修订上次提交")
                         .font(.system(size: 11.2, weight: .medium))
                         .foregroundColor(VeinTheme.textSecondary)
                 }
@@ -285,7 +285,7 @@ private struct CommitComposerView: View {
                     Button {
                         appState.stageAll()
                     } label: {
-                        Text("Stage All")
+                        Text("暂存全部")
                             .font(.system(size: 11.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
                             .padding(.horizontal, 8)
@@ -304,7 +304,7 @@ private struct CommitComposerView: View {
                     appState.performCommit()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(appState.isAmend ? "Amend" : "Commit")
+                        Text(appState.isAmend ? "修订提交" : "提交")
                             .font(.system(size: 11.8, weight: .semibold))
                         if !appState.status.staged.isEmpty && !appState.isAmend {
                             Text("\(appState.status.staged.count)")
@@ -368,10 +368,10 @@ private struct DiffWorkspacePane: View {
                     Spacer()
 
                     if !appState.selectedDiffLineIDs.isEmpty {
-                        Text("\(appState.selectedDiffLineIDs.count) selected")
+                        Text("已选 \(appState.selectedDiffLineIDs.count) 行")
                             .font(.system(size: 10.8, weight: .medium))
                             .foregroundColor(VeinTheme.accent)
-                        Button("Clear") {
+                        Button("清除") {
                             appState.selectedDiffLineIDs = []
                         }
                         .buttonStyle(.plain)
@@ -388,7 +388,7 @@ private struct DiffWorkspacePane: View {
                             appState.stageFile(file)
                         }
                     } label: {
-                        Text(file.isStaged ? "Unstage File" : "Stage File")
+                        Text(file.isStaged ? "取消暂存" : "暂存文件")
                             .font(.system(size: 11.2, weight: .medium))
                             .foregroundColor(VeinTheme.textPrimary)
                             .padding(.horizontal, 9)
@@ -413,11 +413,11 @@ private struct DiffWorkspacePane: View {
                 // Content
                 if let diff = appState.currentWorkingDiff {
                     if diff.isBinary {
-                        DiffPlaceholderView(icon: "doc.zipper", title: "Binary file changed", subtitle: file.path)
+                        DiffPlaceholderView(icon: "doc.zipper", title: "二进制文件已变更", subtitle: file.path)
                     } else if diff.isTooLarge {
-                        DiffPlaceholderView(icon: "doc.text.magnifyingglass", title: "Diff omitted for speed", subtitle: "File exceeds 8,000 lines")
+                        DiffPlaceholderView(icon: "doc.text.magnifyingglass", title: "文件过大，已跳过预览", subtitle: "超过 8,000 行以保持流畅性能")
                     } else if diff.hunks.isEmpty {
-                        DiffPlaceholderView(icon: "doc", title: "No textual diff", subtitle: "Mode change, empty file, or rename without edits")
+                        DiffPlaceholderView(icon: "doc", title: "无文本差异", subtitle: "仅权限变更、空文件或纯重命名")
                     } else {
                         NativeDiffView(
                             diff: diff,
@@ -436,8 +436,8 @@ private struct DiffWorkspacePane: View {
         } else {
             DiffPlaceholderView(
                 icon: "sparkles",
-                title: "Everything is clean",
-                subtitle: "Modify a file or press ⌘K to jump anywhere"
+                title: "当前没有未提交改动",
+                subtitle: "修改文件即可实时预览，或按 ⌘K 呼出命令面板"
             )
         }
     }

@@ -122,8 +122,8 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Open Repository"
-        panel.message = "Choose a Git repository folder"
+        panel.prompt = "打开仓库"
+        panel.message = "选择一个 Git 仓库目录"
 
         if panel.runModal() == .OK, let url = panel.url {
             openRepository(at: url)
@@ -132,7 +132,7 @@ final class AppState: ObservableObject {
 
     func openRepository(at url: URL) {
         guard let root = GitRunner.findRepoRoot(from: url) else {
-            showToast("Not a Git repository: \(url.lastPathComponent)", isError: true)
+            showToast("不是 Git 仓库：\(url.lastPathComponent)", isError: true)
             return
         }
 
@@ -173,15 +173,15 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Initialize Here"
-        panel.message = "Choose a folder to initialize a new Git repository"
+        panel.prompt = "在此初始化"
+        panel.message = "选择文件夹以初始化新的 Git 仓库"
 
         if panel.runModal() == .OK, let url = panel.url {
             Task {
                 do {
                     try await GitRepository.initRepository(at: url)
                     openRepository(at: url)
-                    showToast("Initialized Git repository in \(url.lastPathComponent)")
+                    showToast("已在 \(url.lastPathComponent) 初始化 Git 仓库")
                 } catch {
                     showToast(error.localizedDescription, isError: true)
                 }
@@ -411,7 +411,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.stageAll()
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Staged all changes")
+                showToast("已暂存全部改动")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -424,7 +424,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.unstageAll()
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Unstaged all changes")
+                showToast("已取消全部暂存")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -442,7 +442,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.discard(file: file)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Discarded \(file.fileName)")
+                showToast("已放弃 \(file.fileName) 的改动")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -474,7 +474,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.applyPatch(patch, cached: false, reverse: true)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Discarded hunk")
+                showToast("已放弃此改动块")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -527,11 +527,11 @@ final class AppState: ObservableObject {
         guard let repo = repository else { return }
         let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            showToast("Enter a commit message first", isError: true)
+            showToast("请先输入提交说明", isError: true)
             return
         }
         guard !status.staged.isEmpty || isAmend else {
-            showToast("Stage changes before committing", isError: true)
+            showToast("请先暂存改动后再提交", isError: true)
             return
         }
 
@@ -542,7 +542,7 @@ final class AppState: ObservableObject {
                 self.commitMessage = ""
                 self.isAmend = false
                 refreshAll(includeCommits: true, silent: true)
-                showToast(amend ? "Amended last commit" : "Committed changes")
+                showToast(amend ? "已修订上一次提交" : "提交成功")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -559,7 +559,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.fetch()
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Fetched remote updates")
+                showToast("已获取远程更新")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -574,7 +574,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.pull()
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Pulled latest changes")
+                showToast("已拉取最新代码")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -591,7 +591,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.push(branchName: branchName, hasUpstream: hasUpstream)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Pushed \(branchName)")
+                showToast("已推送分支 \(branchName)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -607,7 +607,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.checkout(branch: branch)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Switched to \(branch.name)")
+                showToast("已切换到分支 \(branch.name)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -624,7 +624,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.createBranch(name: clean, startPoint: startPoint, checkout: true)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Created & switched to \(clean)")
+                showToast("已创建并切换到 \(clean)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -637,7 +637,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.deleteBranch(name: branch.name, force: force)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Deleted branch \(branch.name)")
+                showToast("已删除分支 \(branch.name)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -651,7 +651,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.merge(branchName: branch.name)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Merged \(branch.name)")
+                showToast("已合并分支 \(branch.name)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -664,7 +664,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.stashPush(message: message, includeUntracked: true)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Stashed working changes")
+                showToast("已贮藏当前改动")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -677,7 +677,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.stashPop(ref: stash.ref)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Popped \(stash.ref)")
+                showToast("已弹出贮藏 \(stash.ref)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -690,7 +690,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.stashApply(ref: stash.ref)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Applied \(stash.ref)")
+                showToast("已应用贮藏 \(stash.ref)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -703,7 +703,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.stashDrop(ref: stash.ref)
                 refreshAll(includeCommits: false, silent: true)
-                showToast("Dropped \(stash.ref)")
+                showToast("已删除贮藏 \(stash.ref)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -716,7 +716,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.cherryPick(hash: commit.hash)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Cherry-picked \(commit.shortHash)")
+                showToast("已拣选提交 \(commit.shortHash)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -729,7 +729,7 @@ final class AppState: ObservableObject {
             do {
                 try await repo.revert(hash: commit.hash)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Reverted \(commit.shortHash)")
+                showToast("已还原提交 \(commit.shortHash)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -742,14 +742,14 @@ final class AppState: ObservableObject {
             do {
                 try await repo.checkoutCommit(hash: commit.hash)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("Checked out \(commit.shortHash)")
+                showToast("已检出提交 \(commit.shortHash)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
         }
     }
 
-    func copyToClipboard(_ text: String, label: String = "Copied") {
+    func copyToClipboard(_ text: String, label: String = "已复制") {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         showToast(label)

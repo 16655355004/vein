@@ -214,7 +214,7 @@ enum DiffParser {
         let hunk = DiffHunk(
             id: 0,
             header: "@@ -0,0 +1,\(count) @@",
-            contextHeading: "New untracked file",
+            contextHeading: "新增未跟踪文件",
             oldStart: 0,
             oldCount: 0,
             newStart: 1,

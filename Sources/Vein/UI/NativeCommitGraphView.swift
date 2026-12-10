@@ -124,27 +124,27 @@ struct NativeCommitGraphView: NSViewRepresentable {
             let commit = rows[clickedRow].commit
             self.contextCommit = commit
 
-            let copyItem = NSMenuItem(title: "Copy Commit SHA (\(commit.shortHash))", action: #selector(handleCopySHA), keyEquivalent: "")
+            let copyItem = NSMenuItem(title: "复制提交哈希 (\(commit.shortHash))", action: #selector(handleCopySHA), keyEquivalent: "")
             copyItem.target = self
             menu.addItem(copyItem)
 
             menu.addItem(.separator())
 
-            let branchItem = NSMenuItem(title: "Create Branch Here…", action: #selector(handleCreateBranch), keyEquivalent: "")
+            let branchItem = NSMenuItem(title: "从此提交新建分支…", action: #selector(handleCreateBranch), keyEquivalent: "")
             branchItem.target = self
             menu.addItem(branchItem)
 
-            let checkoutItem = NSMenuItem(title: "Checkout Commit", action: #selector(handleCheckout), keyEquivalent: "")
+            let checkoutItem = NSMenuItem(title: "检出此提交", action: #selector(handleCheckout), keyEquivalent: "")
             checkoutItem.target = self
             menu.addItem(checkoutItem)
 
             menu.addItem(.separator())
 
-            let cherryItem = NSMenuItem(title: "Cherry-Pick Commit", action: #selector(handleCherryPick), keyEquivalent: "")
+            let cherryItem = NSMenuItem(title: "拣选此提交 (Cherry-Pick)", action: #selector(handleCherryPick), keyEquivalent: "")
             cherryItem.target = self
             menu.addItem(cherryItem)
 
-            let revertItem = NSMenuItem(title: "Revert Commit", action: #selector(handleRevert), keyEquivalent: "")
+            let revertItem = NSMenuItem(title: "还原此提交 (Revert)", action: #selector(handleRevert), keyEquivalent: "")
             revertItem.target = self
             menu.addItem(revertItem)
         }

@@ -378,13 +378,13 @@ private final class HunkHeaderCellView: NSTableCellView {
         discardButton.isHidden = !isInteractive || isStaged || hunk.oldCount == 0
 
         if selectedCount > 0 {
-            let verb = isStaged ? "Unstage" : "Stage"
-            primaryButton.configure(title: "\(verb) \(selectedCount) Line\(selectedCount == 1 ? "" : "s")", style: .accent)
+            let verb = isStaged ? "取消暂存" : "暂存"
+            primaryButton.configure(title: "\(verb) \(selectedCount) 行", style: .accent)
         } else {
-            let verb = isStaged ? "Unstage Hunk" : "Stage Hunk"
+            let verb = isStaged ? "取消此块" : "暂存此块"
             primaryButton.configure(title: verb, style: .neutral)
         }
-        discardButton.configure(title: "Discard", style: .danger)
+        discardButton.configure(title: "放弃", style: .danger)
 
         needsLayout = true
     }

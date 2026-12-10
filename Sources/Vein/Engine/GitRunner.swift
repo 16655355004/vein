@@ -8,12 +8,12 @@ enum GitError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notARepository(let path):
-            return "Not a Git repository: \(path)"
+            return "不是有效的 Git 仓库：\(path)"
         case .commandFailed(_, _, let stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Git command failed" : trimmed
+            return trimmed.isEmpty ? "Git 操作执行失败" : trimmed
         case .cancelled:
-            return "Operation cancelled"
+            return "操作已取消"
         }
     }
 }

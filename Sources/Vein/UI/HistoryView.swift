@@ -12,7 +12,7 @@ struct HistoryView: View {
                         .font(.system(size: 11.5))
                         .foregroundColor(VeinTheme.textMuted)
 
-                    TextField("Filter commits…", text: Binding(
+                    TextField("搜索提交记录…", text: Binding(
                         get: { appState.historySearch },
                         set: { appState.updateHistorySearch($0) }
                     ))
@@ -35,7 +35,7 @@ struct HistoryView: View {
                         appState.showAllBranches.toggle()
                         Task { await appState.reloadCommits(silent: true) }
                     } label: {
-                        Text(appState.showAllBranches ? "All" : "HEAD")
+                        Text(appState.showAllBranches ? "全部分支" : "当前分支")
                             .font(.system(size: 10.2, weight: .semibold))
                             .foregroundColor(appState.showAllBranches ? VeinTheme.accent : VeinTheme.textSecondary)
                             .padding(.horizontal, 6)
@@ -44,7 +44,7 @@ struct HistoryView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help(appState.showAllBranches ? "Showing all branches" : "Showing current branch only")
+                    .help(appState.showAllBranches ? "正在显示全部分支提交" : "仅显示当前分支提交")
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
@@ -57,15 +57,15 @@ struct HistoryView: View {
                 if appState.graphRows.isEmpty {
                     DiffPlaceholderView(
                         icon: "clock",
-                        title: appState.historySearch.isEmpty ? "No commits yet" : "No matching commits",
-                        subtitle: appState.historySearch.isEmpty ? "Make your first commit in Changes" : "Try a different search term"
+                        title: appState.historySearch.isEmpty ? "暂无提交记录" : "未找到匹配的提交",
+                        subtitle: appState.historySearch.isEmpty ? "在「变更」页完成首次提交" : "尝试更换搜索关键词"
                     )
                 } else {
                     NativeCommitGraphView(
                         rows: appState.graphRows,
                         selectedHash: appState.selectedCommit?.hash,
                         onSelect: { commit in appState.selectCommit(commit) },
-                        onCopySHA: { commit in appState.copyToClipboard(commit.hash, label: "Copied \(commit.shortHash)") },
+                        onCopySHA: { commit in appState.copyToClipboard(commit.hash, label: "已复制 \(commit.shortHash)") },
                         onCheckout: { commit in appState.checkoutCommit(commit) },
                         onCreateBranch: { commit in
                             appState.newBranchStartPoint = commit.hash
@@ -107,7 +107,7 @@ private struct CommitInspectorPane: View {
                         Spacer()
 
                         Button {
-                            appState.copyToClipboard(detail.summary.hash, label: "Copied \(detail.summary.shortHash)")
+                            appState.copyToClipboard(detail.summary.hash, label: "已复制 \(detail.summary.shortHash)")
                         } label: {
                             HStack(spacing: 4) {
                                 Text(detail.summary.shortHash)
@@ -126,7 +126,7 @@ private struct CommitInspectorPane: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("Copy full SHA")
+                        .help("复制完整提交哈希")
                     }
 
                     if !detail.body.isEmpty {
@@ -148,7 +148,7 @@ private struct CommitInspectorPane: View {
 
                         Spacer()
 
-                        Text("\(detail.files.count) file\(detail.files.count == 1 ? "" : "s")")
+                        Text("\(detail.files.count) 个文件")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundColor(VeinTheme.textSecondary)
 
@@ -221,11 +221,11 @@ private struct CommitInspectorPane: View {
                 // File Diff
                 if let diff = appState.currentCommitDiff {
                     if diff.isBinary {
-                        DiffPlaceholderView(icon: "doc.zipper", title: "Binary file", subtitle: diff.path)
+                        DiffPlaceholderView(icon: "doc.zipper", title: "二进制文件", subtitle: diff.path)
                     } else if diff.isTooLarge {
-                        DiffPlaceholderView(icon: "doc.text.magnifyingglass", title: "Diff omitted for speed", subtitle: "Exceeds 8,000 lines")
+                        DiffPlaceholderView(icon: "doc.text.magnifyingglass", title: "文件过大，已跳过预览", subtitle: "超过 8,000 行以保持流畅性能")
                     } else if diff.hunks.isEmpty {
-                        DiffPlaceholderView(icon: "doc", title: "No textual diff", subtitle: diff.path)
+                        DiffPlaceholderView(icon: "doc", title: "无文本差异", subtitle: diff.path)
                     } else {
                         NativeDiffView(
                             diff: diff,
@@ -235,14 +235,14 @@ private struct CommitInspectorPane: View {
                         )
                     }
                 } else {
-                    DiffPlaceholderView(icon: "doc.plaintext", title: "Select a file", subtitle: "Inspect changes in this commit")
+                    DiffPlaceholderView(icon: "doc.plaintext", title: "选择文件查看改动", subtitle: "点击上方文件标签预览差异")
                 }
             }
         } else {
             DiffPlaceholderView(
                 icon: "point.topleft.down.curvedto.point.bottomright.up",
-                title: "Select a commit",
-                subtitle: "Right-click any commit to branch, cherry-pick, or revert"
+                title: "选择一次提交",
+                subtitle: "右键任意提交可创建分支、拣选或还原"
             )
         }
     }
