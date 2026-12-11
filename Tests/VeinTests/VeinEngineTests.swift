@@ -131,4 +131,61 @@ final class VeinEngineTests: XCTestCase {
         let sha = try AppUpdaterService.computeFileSHA256(at: tmp)
         XCTAssertEqual(sha, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
     }
+
+    func testAIConfigEndpointNormalizationAndCleaning() {
+        XCTAssertEqual(
+            AIConfig.normalizeCompletionsURL("https://api.deepseek.com")?.absoluteString,
+            "https://api.deepseek.com/v1/chat/completions"
+        )
+        XCTAssertEqual(
+            AIConfig.normalizeCompletionsURL("https://api.deepseek.com/v1/")?.absoluteString,
+            "https://api.deepseek.com/v1/chat/completions"
+        )
+        XCTAssertEqual(
+            AIConfig.normalizeCompletionsURL("https://x.com/v1/chat/completions")?.absoluteString,
+            "https://x.com/v1/chat/completions"
+        )
+        XCTAssertNotNil(AIConfig.normalizeCompletionsURL("http://localhost:11434/v1"))
+        XCTAssertNil(AIConfig.normalizeCompletionsURL("http://evil.com/v1"))
+        XCTAssertNil(AIConfig.normalizeCompletionsURL(""))
+
+        XCTAssertFalse(AIConfig(baseURL: AIConfig.defaultBaseURL, model: "deepseek-chat", apiKey: "").isConfigured)
+        XCTAssertTrue(AIConfig(baseURL: AIConfig.defaultBaseURL, model: "deepseek-chat", apiKey: "sk-x").isConfigured)
+        XCTAssertTrue(AIConfig(baseURL: "http://localhost:11434/v1", model: "qwen", apiKey: "").isConfigured)
+
+        XCTAssertEqual(
+            AICommitService.cleanGeneratedMessage("```\nfeat: 新增功能\n```"),
+            "feat: 新增功能"
+        )
+        XCTAssertEqual(
+            AICommitService.cleanGeneratedMessage("\"fix: 修复问题\""),
+            "fix: 修复问题"
+        )
+    }
+
+    func testCommitDiffSummaryFiltersLockFiles() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vein-ai-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try await GitRepository.initRepository(at: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.name", "T"], in: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.email", "t@v.app"], in: tmpDir)
+        try "a\n".write(to: tmpDir.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+        try "{}\n".write(to: tmpDir.appendingPathComponent("package-lock.json"), atomically: true, encoding: .utf8)
+
+        let repo = GitRepository(rootURL: tmpDir)
+        try await repo.stageAll()
+        try await repo.commit(message: "init", amend: false)
+
+        try "a\nb\n".write(to: tmpDir.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+        try "{\"x\":1}\n".write(to: tmpDir.appendingPathComponent("package-lock.json"), atomically: true, encoding: .utf8)
+        try await repo.stageAll()
+
+        let status = try await repo.loadStatus()
+        let ctx = await repo.loadCommitDiffSummary(staged: status.staged, unstaged: status.unstaged)
+        XCTAssertTrue(ctx.contains("main.swift"))
+        XCTAssertTrue(ctx.contains("+b"))
+        XCTAssertFalse(ctx.contains("\"x\":1"))
+    }
 }

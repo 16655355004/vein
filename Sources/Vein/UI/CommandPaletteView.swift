@@ -59,6 +59,30 @@ struct CommandPaletteOverlay: View {
                 perform: { appState.toggleDiffDisplayMode() }
             ))
             items.append(PaletteAction(
+                id: "ai-commit",
+                title: "AI 生成提交说明",
+                subtitle: appState.aiCommit.config.isConfigured ? "使用 \(appState.aiCommit.config.model) 分析当前改动" : "首次使用将打开 AI 接口配置",
+                icon: "sparkles", shortcut: "⌥⌘G",
+                perform: { appState.generateAICommitMessage() }
+            ))
+            items.append(PaletteAction(
+                id: "toggle-auto-push",
+                title: appState.autoPushAfterCommit ? "关闭「提交后自动推送」" : "开启「提交后自动推送」",
+                subtitle: appState.autoPushAfterCommit ? "当前已开启：提交后将自动推送" : "当前未开启：仅本地提交",
+                icon: "arrow.up.circle", shortcut: nil,
+                perform: {
+                    appState.autoPushAfterCommit.toggle()
+                    appState.showToast(appState.autoPushAfterCommit ? "已开启提交后自动推送" : "已关闭提交后自动推送")
+                }
+            ))
+            items.append(PaletteAction(
+                id: "ai-settings",
+                title: "AI 接口设置…",
+                subtitle: "配置 OpenAI 兼容接口（默认内置 DeepSeek）",
+                icon: "slider.horizontal.3", shortcut: nil,
+                perform: { appState.openAISettings() }
+            ))
+            items.append(PaletteAction(
                 id: "stage-all", title: "暂存全部改动", subtitle: "git add -A",
                 icon: "plus.circle", shortcut: "⇧⌘A",
                 perform: { appState.stageAll() }

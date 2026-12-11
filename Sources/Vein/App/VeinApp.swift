@@ -11,6 +11,7 @@ struct VeinApp: App {
             MainView()
                 .environmentObject(appState)
                 .environmentObject(appState.updater)
+                .environmentObject(appState.aiCommit)
                 .frame(minWidth: 860, minHeight: 560)
                 .onAppear {
                     appState.applyWindowAppearance()
@@ -71,6 +72,13 @@ struct VeinApp: App {
 
                 Button("暂存全部改动") { appState.stageAll() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("AI 生成提交说明") { appState.generateAICommitMessage() }
+                    .keyboardShortcut("g", modifiers: [.command, .option])
+                Toggle("提交后自动推送", isOn: $appState.autoPushAfterCommit)
+                Button("AI 接口设置…") { appState.openAISettings() }
+
+                Divider()
+
                 Button("贮藏当前改动") { appState.stashChanges() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("新建分支…") {

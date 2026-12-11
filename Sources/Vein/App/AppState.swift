@@ -5,6 +5,7 @@ import AppKit
 final class AppState: ObservableObject {
     // MARK: - Workspace & Navigation
     let updater = AppUpdaterService()
+    let aiCommit = AICommitService()
     @Published var currentRepo: RepositoryInfo?
     @Published var recentRepos: [RepositoryInfo] = []
     @Published var activeTab: AppTab = .changes
@@ -29,6 +30,11 @@ final class AppState: ObservableObject {
     @Published var selectedDiffLineIDs: Set<Int> = []
     @Published var commitMessage: String = ""
     @Published var isAmend: Bool = false
+    @Published var autoPushAfterCommit: Bool = false {
+        didSet {
+            UserDefaults.standard.set(autoPushAfterCommit, forKey: Self.autoPushKey)
+        }
+    }
 
     // MARK: - History Selection & Diff
     @Published var historySearch: String = ""
@@ -43,6 +49,8 @@ final class AppState: ObservableObject {
     @Published var isBranchPopoverOpen: Bool = false
     @Published var isRepoPopoverOpen: Bool = false
     @Published var isNewBranchSheetOpen: Bool = false
+    @Published var isAISettingsSheetOpen: Bool = false
+    @Published var generateAIAfterSettingsSave: Bool = false
     @Published var newBranchStartPoint: String? = nil
     @Published var filePendingDiscard: FileChange? = nil
     @Published var isSyncing: Bool = false
@@ -64,6 +72,7 @@ final class AppState: ObservableObject {
     private static let lastRepoKey = "com.vein.lastRepoPath"
     private static let appearanceKey = "com.vein.appearance"
     private static let diffModeKey = "com.vein.diffDisplayMode"
+    private static let autoPushKey = "com.vein.autoPushAfterCommit"
 
     init() {
         loadPreferences()
@@ -90,6 +99,7 @@ final class AppState: ObservableObject {
            let parsed = DiffDisplayMode(rawValue: rawMode) {
             self.diffDisplayMode = parsed
         }
+        self.autoPushAfterCommit = UserDefaults.standard.bool(forKey: Self.autoPushKey)
         if let data = UserDefaults.standard.data(forKey: Self.recentReposKey),
            let decoded = try? JSONDecoder().decode([RepositoryInfo].self, from: data) {
             self.recentRepos = decoded.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -544,17 +554,84 @@ final class AppState: ObservableObject {
         }
 
         let amend = isAmend
+        let shouldAutoPush = autoPushAfterCommit
+        let branchName = status.branchName
+        let hasUpstream = status.upstream != nil
         Task {
             do {
                 try await repo.commit(message: trimmed, amend: amend)
                 self.commitMessage = ""
                 self.isAmend = false
                 refreshAll(includeCommits: true, silent: true)
-                showToast(amend ? "已修订上一次提交" : "提交成功")
+
+                if shouldAutoPush {
+                    guard !self.isSyncing else {
+                        showToast(amend ? "已修订上一次提交" : "提交成功")
+                        return
+                    }
+                    self.isSyncing = true
+                    defer { self.isSyncing = false }
+                    do {
+                        try await repo.push(branchName: branchName, hasUpstream: hasUpstream)
+                        refreshAll(includeCommits: true, silent: true)
+                        showToast(amend ? "已修订并推送到 \(branchName)" : "已提交并推送到 \(branchName)")
+                    } catch {
+                        showToast("提交成功，但推送失败：\(error.localizedDescription)", isError: true)
+                    }
+                } else {
+                    showToast(amend ? "已修订上一次提交" : "提交成功")
+                }
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
         }
+    }
+
+    // MARK: - AI 生成提交说明
+
+    func generateAICommitMessage() {
+        if aiCommit.isGenerating {
+            aiCommit.cancel()
+            showToast("已取消 AI 生成")
+            return
+        }
+
+        guard aiCommit.config.isConfigured else {
+            generateAIAfterSettingsSave = true
+            isAISettingsSheetOpen = true
+            return
+        }
+
+        guard let repo = repository else { return }
+        guard status.hasChanges else {
+            showToast("当前工作区没有可分析的改动", isError: true)
+            return
+        }
+
+        let stagedSnapshot = status.staged
+        let unstagedSnapshot = status.unstaged
+
+        Task {
+            let context = await repo.loadCommitDiffSummary(staged: stagedSnapshot, unstaged: unstagedSnapshot)
+            guard !context.isEmpty else {
+                showToast("未检测到可分析的文本改动", isError: true)
+                return
+            }
+            do {
+                let generated = try await aiCommit.generateCommitMessage(from: context)
+                self.commitMessage = generated
+                showToast("AI 已生成提交说明")
+            } catch is CancellationError {
+                // 用户主动取消
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func openAISettings(autoGenerateOnSave: Bool = false) {
+        generateAIAfterSettingsSave = autoGenerateOnSave
+        isAISettingsSheetOpen = true
     }
 
     // MARK: - Sync (Fetch / Pull / Push)

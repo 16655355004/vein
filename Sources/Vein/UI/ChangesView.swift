@@ -235,10 +235,22 @@ private struct CleanWorkingTreeState: View {
 
 private struct CommitComposerView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var aiCommit: AICommitService
+    @State private var isAIHovered = false
+    @State private var isSettingsHovered = false
 
     private var canCommit: Bool {
         let hasMessage = !appState.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return hasMessage && (!appState.status.staged.isEmpty || appState.isAmend)
+    }
+
+    private var commitButtonTitle: String {
+        switch (appState.isAmend, appState.autoPushAfterCommit) {
+        case (true, true): return "修订并推送"
+        case (true, false): return "修订提交"
+        case (false, true): return "提交并推送"
+        case (false, false): return "提交"
+        }
     }
 
     var body: some View {
@@ -257,9 +269,45 @@ private struct CommitComposerView: View {
                     .font(.system(size: 12.2))
                     .foregroundColor(VeinTheme.textPrimary)
                     .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 5)
+                    .padding(.leading, 5)
+                    .padding(.trailing, 30)
                     .padding(.vertical, 4)
-                    .frame(minHeight: 62, maxHeight: 94)
+                    .frame(minHeight: 64, maxHeight: 98)
+
+                // 输入框右上角极简 AI 生成按钮
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            appState.generateAICommitMessage()
+                        } label: {
+                            Group {
+                                if aiCommit.isGenerating {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(
+                                            isAIHovered || aiCommit.config.isConfigured
+                                                ? VeinTheme.accent
+                                                : VeinTheme.textMuted
+                                        )
+                                }
+                            }
+                            .frame(width: 22, height: 22)
+                            .background(isAIHovered ? VeinTheme.elevated : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isAIHovered = $0 }
+                        .disabled(!appState.status.hasChanges && !aiCommit.isGenerating)
+                        .help(aiCommit.isGenerating ? "点击取消 AI 生成" : "AI 生成提交说明 (⌥⌘G)")
+                        .padding(5)
+                    }
+                    Spacer()
+                }
             }
             .background(VeinTheme.canvas)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -268,20 +316,48 @@ private struct CommitComposerView: View {
                     .stroke(VeinTheme.hairline, lineWidth: 1)
             )
 
-            HStack(spacing: 8) {
+            // 第一行：轻量开关 + AI 配置入口
+            HStack(spacing: 10) {
                 Toggle(isOn: Binding(
                     get: { appState.isAmend },
                     set: { appState.toggleAmend($0) }
                 )) {
-                    Text("修订上次提交")
-                        .font(.system(size: 11.2, weight: .medium))
+                    Text("修订")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundColor(VeinTheme.textSecondary)
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
+                .help("修订上一次提交（Amend）")
 
-                Spacer()
+                Toggle(isOn: $appState.autoPushAfterCommit) {
+                    Text("提交后推送")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(appState.autoPushAfterCommit ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("提交成功后自动推送当前分支到远程")
 
+                Spacer(minLength: 4)
+
+                Button {
+                    appState.openAISettings(autoGenerateOnSave: false)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(isSettingsHovered ? VeinTheme.textPrimary : VeinTheme.textMuted)
+                        .frame(width: 20, height: 20)
+                        .background(isSettingsHovered ? VeinTheme.elevated : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isSettingsHovered = $0 }
+                .help("配置 AI 提交说明接口")
+            }
+
+            // 第二行：操作按钮
+            HStack(spacing: 8) {
                 if appState.status.staged.isEmpty && !appState.status.unstaged.isEmpty && !appState.isAmend {
                     Button {
                         appState.stageAll()
@@ -289,23 +365,25 @@ private struct CommitComposerView: View {
                         Text("暂存全部")
                             .font(.system(size: 11.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
                             .background(VeinTheme.elevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                                     .stroke(VeinTheme.hairline, lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
                 }
 
+                Spacer()
+
                 Button {
                     appState.performCommit()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(appState.isAmend ? "修订提交" : "提交")
+                        Text(commitButtonTitle)
                             .font(.system(size: 11.8, weight: .semibold))
                         if !appState.status.staged.isEmpty && !appState.isAmend {
                             Text("\(appState.status.staged.count)")

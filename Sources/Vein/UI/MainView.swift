@@ -84,6 +84,11 @@ struct MainView: View {
             NewBranchSheet()
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $appState.isAISettingsSheetOpen) {
+            AISettingsSheet()
+                .environmentObject(appState)
+                .environmentObject(appState.aiCommit)
+        }
         .confirmationDialog(
             "确认放弃 \(appState.filePendingDiscard?.fileName ?? "") 的改动？",
             isPresented: Binding(

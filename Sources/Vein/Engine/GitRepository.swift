@@ -608,6 +608,68 @@ actor GitRepository {
         return res?.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    /// 提取精简、高信息密度的 Diff 上下文供 AI 生成提交说明：
+    /// 优先使用已暂存改动，若无暂存则回退至工作区未暂存改动与未跟踪文件；自动过滤 lock/生成文件并限制长度。
+    func loadCommitDiffSummary(staged: [FileChange], unstaged: [FileChange]) async -> String {
+        let useStaged = !staged.isEmpty
+        let targetFiles = useStaged ? staged : unstaged
+        guard !targetFiles.isEmpty else { return "" }
+
+        let ignoredNames: Set<String> = [
+            "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Podfile.lock",
+            "Cargo.lock", "Package.resolved", "pubspec.lock", "composer.lock", "Gemfile.lock"
+        ]
+
+        var sections: [String] = []
+        let scopeLabel = useStaged ? "已暂存改动" : "工作区改动（未暂存）"
+        let fileList = targetFiles.prefix(40).map { "[\($0.kind.description)] \($0.path)" }.joined(separator: "\n")
+        sections.append("### \(scopeLabel) 文件列表（共 \(targetFiles.count) 个）：\n\(fileList)")
+
+        let trackedPaths = targetFiles
+            .filter { $0.kind != .untracked }
+            .map(\.path)
+            .filter { path in
+                let name = (path as NSString).lastPathComponent
+                if ignoredNames.contains(name) { return false }
+                if path.hasSuffix(".min.js") || path.hasSuffix(".min.css") || path.hasSuffix(".svg") { return false }
+                return true
+            }
+
+        if !trackedPaths.isEmpty {
+            var diffArgs = ["diff", "--no-ext-diff", "--no-color", "--unified=2", "-M"]
+            if useStaged { diffArgs.append("--cached") }
+            diffArgs.append("--")
+            diffArgs.append(contentsOf: trackedPaths.prefix(25))
+
+            if let res = try? await runner.run(diffArgs, in: rootURL, allowFailure: true) {
+                let rawDiff = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawDiff.isEmpty {
+                    let maxChars = 9_500
+                    if rawDiff.count > maxChars {
+                        sections.append("### 核心 Diff（已截断）：\n\(rawDiff.prefix(maxChars))\n…（其余部分省略）")
+                    } else {
+                        sections.append("### 核心 Diff：\n\(rawDiff)")
+                    }
+                }
+            }
+        }
+
+        // 若包含未跟踪文本文件，附带少量头部片段以帮助 AI 理解新增功能
+        let untrackedFiles = targetFiles.filter { $0.kind == .untracked }.prefix(4)
+        var budget = 2_000
+        for file in untrackedFiles where budget > 200 {
+            let url = rootURL.appendingPathComponent(file.path)
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+               !data.prefix(2048).contains(0) {
+                let snippet = String(decoding: data.prefix(budget), as: UTF8.self)
+                sections.append("### 新增文件 \(file.path) 片段：\n\(snippet)")
+                budget -= snippet.count
+            }
+        }
+
+        return sections.joined(separator: "\n\n")
+    }
+
     // MARK: - Branches & Remotes
 
     func loadBranches() async throws -> [BranchInfo] {

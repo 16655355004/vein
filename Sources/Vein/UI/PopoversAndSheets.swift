@@ -421,3 +421,150 @@ struct NewBranchSheet: View {
         appState.createBranch(name: trimmed, startPoint: appState.newBranchStartPoint)
     }
 }
+
+// MARK: - AI 提交说明设置弹窗（OpenAI 兼容接口 + 内置 DeepSeek 预设）
+
+struct AISettingsSheet: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var aiCommit: AICommitService
+
+    @State private var baseURL: String = ""
+    @State private var model: String = ""
+    @State private var apiKey: String = ""
+    @FocusState private var focusedField: Field?
+
+    enum Field { case baseURL, model, apiKey }
+
+    private var isEndpointValid: Bool {
+        AIConfig.normalizeCompletionsURL(baseURL) != nil
+    }
+
+    private var canSave: Bool {
+        isEndpointValid && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                HStack(spacing: 7) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundColor(VeinTheme.accent)
+                    Text("AI 提交说明设置")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(VeinTheme.textPrimary)
+                }
+
+                Spacer()
+
+                Button {
+                    baseURL = AIConfig.defaultBaseURL
+                    model = AIConfig.defaultModel
+                } label: {
+                    Text("填入 DeepSeek 默认")
+                        .font(.system(size: 10.8, weight: .medium))
+                        .foregroundColor(VeinTheme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(VeinTheme.accent.opacity(0.13))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text("兼容任意 OpenAI 格式接口（如 DeepSeek、OpenAI、通义、本地 Ollama）。API Key 仅安全保存在本机 macOS 钥匙串。")
+                .font(.system(size: 11.2))
+                .foregroundColor(VeinTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 10) {
+                fieldBlock(title: "API 地址") {
+                    TextField("https://api.deepseek.com/v1", text: $baseURL)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.2, design: .monospaced))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .focused($focusedField, equals: .baseURL)
+                }
+
+                fieldBlock(title: "模型名称") {
+                    TextField("deepseek-chat", text: $model)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.2, design: .monospaced))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .focused($focusedField, equals: .model)
+                }
+
+                fieldBlock(title: "API Key") {
+                    SecureField("sk-…（本机 Ollama 可留空）", text: $apiKey)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.2, design: .monospaced))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .focused($focusedField, equals: .apiKey)
+                        .onSubmit { saveAndClose() }
+                }
+            }
+
+            if !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isEndpointValid {
+                Text("接口地址无效，请使用 https:// 或本机 http://localhost")
+                    .font(.system(size: 11))
+                    .foregroundColor(VeinTheme.delText)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    appState.generateAIAfterSettingsSave = false
+                    appState.isAISettingsSheetOpen = false
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+
+                Button(appState.generateAIAfterSettingsSave ? "保存并生成" : "保存") {
+                    saveAndClose()
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(!canSave)
+            }
+            .padding(.top, 2)
+        }
+        .padding(18)
+        .frame(width: 400)
+        .background(VeinTheme.sidebar)
+        .onAppear {
+            baseURL = aiCommit.config.baseURL
+            model = aiCommit.config.model
+            apiKey = aiCommit.config.apiKey
+            focusedField = apiKey.isEmpty ? .apiKey : .baseURL
+        }
+    }
+
+    @ViewBuilder
+    private func fieldBlock<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(VeinTheme.textSecondary)
+            content()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7.5)
+                .background(VeinTheme.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(VeinTheme.hairline, lineWidth: 1)
+                )
+        }
+    }
+
+    private func saveAndClose() {
+        guard canSave else { return }
+        let shouldGenerate = appState.generateAIAfterSettingsSave
+        appState.generateAIAfterSettingsSave = false
+        aiCommit.saveConfig(baseURL: baseURL, model: model, apiKey: apiKey)
+        appState.isAISettingsSheetOpen = false
+        if shouldGenerate && aiCommit.config.isConfigured {
+            appState.generateAICommitMessage()
+        } else {
+            appState.showToast("已保存 AI 接口配置")
+        }
+    }
+}
