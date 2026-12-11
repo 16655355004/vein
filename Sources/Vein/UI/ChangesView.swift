@@ -258,20 +258,15 @@ private struct CommitComposerView: View {
             ZStack(alignment: .topLeading) {
                 if appState.commitMessage.isEmpty {
                     Text(appState.isAmend ? "修订上一次提交说明…" : "输入提交说明…")
-                        .font(.system(size: 12.2))
+                        .font(.system(size: CommitTextView.fontSize))
                         .foregroundColor(VeinTheme.textMuted)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 8)
+                        .padding(.leading, CommitTextView.insetX)
+                        .padding(.top, CommitTextView.insetY)
                         .allowsHitTesting(false)
                 }
 
-                TextEditor(text: $appState.commitMessage)
-                    .font(.system(size: 12.2))
-                    .foregroundColor(VeinTheme.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .padding(.leading, 5)
-                    .padding(.trailing, 30)
-                    .padding(.vertical, 4)
+                CommitTextView(text: $appState.commitMessage)
+                    .padding(.trailing, 24)
                     .frame(minHeight: 64, maxHeight: 98)
 
                 // 输入框右上角极简 AI 生成按钮
