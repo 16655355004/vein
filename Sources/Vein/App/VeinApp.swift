@@ -45,6 +45,11 @@ struct VeinApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
+                Button("克隆远程仓库…") {
+                    appState.isCloneSheetOpen = true
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
                 Button("初始化新仓库…") {
                     appState.initializeRepositoryDialog()
                 }
@@ -67,6 +72,7 @@ struct VeinApp: App {
                     .keyboardShortcut("2", modifiers: [.command])
                 Button("切换统一 / 分栏对比") { appState.toggleDiffDisplayMode() }
                     .keyboardShortcut("d", modifiers: [.command])
+                Toggle("对比时忽略空白改动", isOn: $appState.ignoreWhitespace)
 
                 Divider()
 
@@ -74,6 +80,8 @@ struct VeinApp: App {
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("AI 生成提交说明") { appState.generateAICommitMessage() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
+                Button("AI 提交前代码审查") { appState.reviewChangesWithAI() }
+                    .keyboardShortcut("r", modifiers: [.command, .option, .shift])
                 Toggle("提交后自动推送", isOn: $appState.autoPushAfterCommit)
                 Button("AI 接口设置…") { appState.openAISettings() }
 
@@ -93,8 +101,25 @@ struct VeinApp: App {
                     .keyboardShortcut("r", modifiers: [.command])
                 Button("推送") { appState.push() }
                     .keyboardShortcut("p", modifiers: [.command])
-                Button("拉取") { appState.pull() }
+                Button("安全强推 (--force-with-lease)…") {
+                    appState.pendingForcePush = true
+                }
+                Button("拉取 (\(appState.pullStrategy.shortLabel))") { appState.pull() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Menu("拉取策略") {
+                    ForEach(PullStrategy.allCases) { strategy in
+                        Button {
+                            appState.pullStrategy = strategy
+                        } label: {
+                            if appState.pullStrategy == strategy {
+                                Label(strategy.label, systemImage: "checkmark")
+                            } else {
+                                Text(strategy.label)
+                            }
+                        }
+                    }
+                }
             }
 
             CommandMenu("外观") {

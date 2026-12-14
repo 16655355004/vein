@@ -29,6 +29,14 @@ struct CommandPaletteOverlay: View {
                 shortcut: nil,
                 perform: { appState.updater.applyStagedUpdateAndRestart() }
             ))
+            items.append(PaletteAction(
+                id: "updater-notes",
+                title: "查看 v\(ready.version) 更新日志",
+                subtitle: "预览本次版本更新说明",
+                icon: "doc.text",
+                shortcut: nil,
+                perform: { appState.isUpdateNotesSheetOpen = true }
+            ))
         } else if let available = appState.updater.availableRelease {
             items.append(PaletteAction(
                 id: "updater-download",
@@ -38,9 +46,35 @@ struct CommandPaletteOverlay: View {
                 shortcut: nil,
                 perform: { appState.updater.downloadAndStage(available, silent: false) }
             ))
+            items.append(PaletteAction(
+                id: "updater-notes",
+                title: "查看 v\(available.version) 更新日志",
+                subtitle: "预览本次版本更新说明",
+                icon: "doc.text",
+                shortcut: nil,
+                perform: { appState.isUpdateNotesSheetOpen = true }
+            ))
         }
 
         if appState.currentRepo != nil {
+            if let opBadge = appState.status.repoState.badgeText {
+                items.append(PaletteAction(
+                    id: "op-continue",
+                    title: "继续当前\(opBadge)",
+                    subtitle: "解决冲突后继续执行 Git 操作",
+                    icon: "play.circle.fill",
+                    shortcut: nil,
+                    perform: { appState.continueRepoOperation() }
+                ))
+                items.append(PaletteAction(
+                    id: "op-abort",
+                    title: "中止当前\(opBadge)",
+                    subtitle: "恢复到操作开始前的状态",
+                    icon: "xmark.circle",
+                    shortcut: nil,
+                    perform: { appState.abortRepoOperation() }
+                ))
+            }
             items.append(PaletteAction(
                 id: "tab-changes", title: "切换到「变更」视图", subtitle: "查看工作区修改与暂存",
                 icon: "doc.badge.plus", shortcut: "⌘1",
@@ -59,11 +93,25 @@ struct CommandPaletteOverlay: View {
                 perform: { appState.toggleDiffDisplayMode() }
             ))
             items.append(PaletteAction(
+                id: "diff-ignore-ws",
+                title: appState.ignoreWhitespace ? "显示空白字符改动" : "忽略空白字符改动",
+                subtitle: "切换 git diff -w 过滤缩进噪音",
+                icon: "space", shortcut: nil,
+                perform: { appState.ignoreWhitespace.toggle() }
+            ))
+            items.append(PaletteAction(
                 id: "ai-commit",
                 title: "AI 生成提交说明",
                 subtitle: appState.aiCommit.config.isConfigured ? "使用 \(appState.aiCommit.config.model) 分析当前改动" : "首次使用将打开 AI 接口配置",
                 icon: "sparkles", shortcut: "⌥⌘G",
                 perform: { appState.generateAICommitMessage() }
+            ))
+            items.append(PaletteAction(
+                id: "ai-review",
+                title: "AI 提交前代码审查",
+                subtitle: "快速扫描潜在 Bug、边界问题与遗留调试代码",
+                icon: "checkmark.shield", shortcut: "⇧⌥⌘R",
+                perform: { appState.reviewChangesWithAI() }
             ))
             items.append(PaletteAction(
                 id: "toggle-auto-push",
@@ -106,14 +154,35 @@ struct CommandPaletteOverlay: View {
                 perform: { appState.fetch() }
             ))
             items.append(PaletteAction(
-                id: "pull", title: "拉取最新代码", subtitle: "git pull --ff-only",
+                id: "pull", title: "拉取最新代码（\(appState.pullStrategy.shortLabel)）", subtitle: appState.pullStrategy.label,
                 icon: "arrow.down.circle", shortcut: "⇧⌘P",
                 perform: { appState.pull() }
+            ))
+            items.append(PaletteAction(
+                id: "pull-rebase", title: "以 Rebase 方式拉取", subtitle: "git pull --rebase",
+                icon: "arrow.down.circle", shortcut: nil,
+                perform: {
+                    appState.pullStrategy = .rebase
+                    appState.pull(strategy: .rebase)
+                }
+            ))
+            items.append(PaletteAction(
+                id: "pull-merge", title: "以 Merge 方式拉取", subtitle: "git pull --no-rebase",
+                icon: "arrow.down.circle", shortcut: nil,
+                perform: {
+                    appState.pullStrategy = .merge
+                    appState.pull(strategy: .merge)
+                }
             ))
             items.append(PaletteAction(
                 id: "push", title: "推送当前分支", subtitle: "git push",
                 icon: "arrow.up.circle", shortcut: "⌘P",
                 perform: { appState.push() }
+            ))
+            items.append(PaletteAction(
+                id: "push-force-lease", title: "安全强推当前分支…", subtitle: "git push --force-with-lease（带二次确认）",
+                icon: "exclamationmark.arrow.circlepath", shortcut: nil,
+                perform: { appState.pendingForcePush = true }
             ))
             items.append(PaletteAction(
                 id: "stash", title: "贮藏当前改动", subtitle: "git stash push -u",
@@ -136,6 +205,11 @@ struct CommandPaletteOverlay: View {
             id: "open-repo", title: "打开仓库…", subtitle: "浏览并选择一个本地 Git 文件夹",
             icon: "folder.badge.plus", shortcut: "⌘O",
             perform: { appState.openRepositoryDialog() }
+        ))
+        items.append(PaletteAction(
+            id: "clone-repo", title: "克隆远程仓库…", subtitle: "从 HTTPS 或 SSH 地址克隆到本地并打开",
+            icon: "arrow.down.to.line", shortcut: "⇧⌘O",
+            perform: { appState.isCloneSheetOpen = true }
         ))
 
         items.append(PaletteAction(

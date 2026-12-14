@@ -260,7 +260,12 @@ actor GitRepository {
 
     // MARK: - Commit Log (Topological Order + Refs)
 
-    func loadCommits(limit: Int = 500, search: String = "", allBranches: Bool = true) async throws -> [CommitSummary] {
+    func loadCommits(
+        limit: Int = 500,
+        search: String = "",
+        scope: HistorySearchScope = .message,
+        allBranches: Bool = true
+    ) async throws -> [CommitSummary] {
         var args = [
             "log",
             "--topo-order",
@@ -272,8 +277,29 @@ actor GitRepository {
         }
         let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSearch.isEmpty {
-            args.append("--regexp-ignore-case")
-            args.append("--grep=\(trimmedSearch)")
+            switch scope {
+            case .message:
+                args.append("--regexp-ignore-case")
+                args.append("--grep=\(trimmedSearch)")
+            case .author:
+                args.append("--regexp-ignore-case")
+                args.append("--author=\(trimmedSearch)")
+            case .path:
+                args.append("--")
+                args.append(trimmedSearch)
+            case .hash:
+                // 支持前缀哈希直接过滤：先尝试解析单提交，否则在结果中按哈希前缀匹配
+                let revRes = try? await runner.run(["rev-parse", "--verify", "\(trimmedSearch)^{commit}"], in: rootURL, allowFailure: true)
+                if let revRes, revRes.exitCode == 0 {
+                    let fullHash = revRes.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    args = [
+                        "log",
+                        "-n", "1",
+                        "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cr%x1f%s%x1f%D%x1e",
+                        fullHash
+                    ]
+                }
+            }
         }
 
         let res = try await runner.run(args, in: rootURL, allowFailure: true)
@@ -294,6 +320,9 @@ actor GitRepository {
             guard fields.count >= 9 else { continue }
 
             let hash = String(fields[0])
+            if scope == .hash && !trimmedSearch.isEmpty && !hash.lowercased().hasPrefix(trimmedSearch.lowercased()) {
+                continue
+            }
             let shortHash = String(fields[1])
             let parents = fields[2].isEmpty ? [] : fields[2].split(separator: " ").map(String.init)
             let authorName = String(fields[3])
@@ -433,17 +462,20 @@ actor GitRepository {
 
     // MARK: - Diff Loading (Working Tree & Commit)
 
-    func loadWorkingDiff(for file: FileChange) async throws -> DiffFile {
+    func loadWorkingDiff(for file: FileChange, ignoreWhitespace: Bool = false) async throws -> DiffFile {
         if file.kind == .untracked {
             return loadUntrackedDiff(for: file)
         }
 
-        let cacheKey = "work:\(file.isStaged):\(file.path):\(file.additions ?? -1):\(file.deletions ?? -1)"
+        let cacheKey = "work:\(file.isStaged):\(ignoreWhitespace):\(file.path):\(file.additions ?? -1):\(file.deletions ?? -1)"
         if let cached = cachedDiff(forKey: cacheKey) {
             return cached
         }
 
         var args = ["diff", "--no-ext-diff", "--no-color", "--unified=3", "-M"]
+        if ignoreWhitespace {
+            args.append("-w")
+        }
         if file.isStaged {
             args.append("--cached")
         }
@@ -510,23 +542,24 @@ actor GitRepository {
         return DiffParser.makeUntrackedFileDiff(path: file.path, content: content)
     }
 
-    func loadCommitFileDiff(commitHash: String, file: CommitFileChange) async throws -> DiffFile {
-        let cacheKey = "commit:\(commitHash):\(file.path)"
+    func loadCommitFileDiff(commitHash: String, file: CommitFileChange, ignoreWhitespace: Bool = false) async throws -> DiffFile {
+        let cacheKey = "commit:\(commitHash):\(ignoreWhitespace):\(file.path)"
         if let cached = cachedDiff(forKey: cacheKey) {
             return cached
         }
 
-        let args = [
+        var args = [
             "show",
             "--format=",
             "--no-ext-diff",
             "--no-color",
             "--unified=3",
-            "-M",
-            commitHash,
-            "--",
-            file.path
+            "-M"
         ]
+        if ignoreWhitespace {
+            args.append("-w")
+        }
+        args.append(contentsOf: [commitHash, "--", file.path])
         let res = try await runner.run(args, in: rootURL, allowFailure: true)
         let parsed = DiffParser.parse(
             rawDiff: res.stdoutString,
@@ -766,21 +799,167 @@ actor GitRepository {
         invalidateDiffCache()
     }
 
+    func rebase(onto branchName: String) async throws {
+        _ = try await runner.run(["rebase", branchName], in: rootURL)
+        invalidateDiffCache()
+    }
+
     func fetch() async throws {
         _ = try await runner.run(["fetch", "--all", "--prune"], in: rootURL)
     }
 
-    func pull() async throws {
-        _ = try await runner.run(["pull", "--ff-only"], in: rootURL)
+    func pull(strategy: PullStrategy = .rebase) async throws {
+        let args: [String]
+        switch strategy {
+        case .rebase:
+            args = ["pull", "--rebase"]
+        case .merge:
+            args = ["pull", "--no-rebase"]
+        case .ffOnly:
+            args = ["pull", "--ff-only"]
+        }
+        _ = try await runner.run(args, in: rootURL)
         invalidateDiffCache()
     }
 
-    func push(branchName: String, hasUpstream: Bool) async throws {
-        if hasUpstream {
-            _ = try await runner.run(["push"], in: rootURL)
-        } else {
-            _ = try await runner.run(["push", "-u", "origin", branchName], in: rootURL)
+    func push(branchName: String, hasUpstream: Bool, forceWithLease: Bool = false) async throws {
+        var args = ["push"]
+        if forceWithLease {
+            args.append("--force-with-lease")
         }
+        if !hasUpstream {
+            args.append(contentsOf: ["-u", "origin", branchName])
+        }
+        _ = try await runner.run(args, in: rootURL)
+    }
+
+    // MARK: - Conflict Resolution & In-Progress Operations
+
+    func readConflictDocument(path: String) -> ConflictDocument? {
+        let fullURL = rootURL.appendingPathComponent(path)
+        guard let data = try? Data(contentsOf: fullURL, options: .mappedIfSafe),
+              !data.prefix(min(data.count, 8192)).contains(0) else {
+            return nil
+        }
+        let content = String(decoding: data, as: UTF8.self)
+        return ConflictParser.parse(content: content, path: path)
+    }
+
+    func writeWorkingFile(path: String, content: String) throws {
+        let fullURL = rootURL.appendingPathComponent(path)
+        try content.write(to: fullURL, atomically: true, encoding: .utf8)
+        invalidateDiffCache()
+    }
+
+    func resolveConflictWholeFile(path: String, useOurs: Bool) async throws {
+        let side = useOurs ? "--ours" : "--theirs"
+        _ = try await runner.run(["checkout", side, "--", path], in: rootURL)
+        _ = try await runner.run(["add", "--", path], in: rootURL)
+        invalidateDiffCache()
+    }
+
+    func continueOperation(state: RepoOperationState) async throws {
+        switch state {
+        case .merging:
+            _ = try await runner.run(["-c", "core.editor=true", "merge", "--continue"], in: rootURL)
+        case .rebasing:
+            _ = try await runner.run(["-c", "core.editor=true", "rebase", "--continue"], in: rootURL)
+        case .cherryPicking:
+            _ = try await runner.run(["-c", "core.editor=true", "cherry-pick", "--continue"], in: rootURL)
+        case .reverting:
+            _ = try await runner.run(["-c", "core.editor=true", "revert", "--continue"], in: rootURL)
+        case .clean:
+            break
+        }
+        invalidateDiffCache()
+    }
+
+    func abortOperation(state: RepoOperationState) async throws {
+        switch state {
+        case .merging:
+            _ = try await runner.run(["merge", "--abort"], in: rootURL)
+        case .rebasing:
+            _ = try await runner.run(["rebase", "--abort"], in: rootURL)
+        case .cherryPicking:
+            _ = try await runner.run(["cherry-pick", "--abort"], in: rootURL)
+        case .reverting:
+            _ = try await runner.run(["revert", "--abort"], in: rootURL)
+        case .clean:
+            break
+        }
+        invalidateDiffCache()
+    }
+
+    // MARK: - Tags
+
+    func loadTags() async throws -> [TagInfo] {
+        let format = "%(refname:short)%1f%(objectname:short)%1f%(creatordate:unix)%1f%(objecttype)%1f%(contents:subject)"
+        let res = try await runner.run(
+            ["for-each-ref", "--sort=-creatordate", "--format=\(format)", "refs/tags"],
+            in: rootURL,
+            allowFailure: true
+        )
+        if res.exitCode != 0 { return [] }
+
+        var tags: [TagInfo] = []
+        for line in res.stdoutString.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = line.split(separator: "\u{1F}", omittingEmptySubsequences: false)
+            guard parts.count >= 5 else { continue }
+            let name = String(parts[0])
+            let hash = String(parts[1])
+            let ts = TimeInterval(parts[2]) ?? 0
+            let relDate = ts > 0 ? Self.formatChineseRelativeDate(Date(timeIntervalSince1970: ts)) : ""
+            let isAnnotated = String(parts[3]) == "tag"
+            let message = String(parts[4]).trimmingCharacters(in: .whitespacesAndNewlines)
+            tags.append(TagInfo(
+                name: name,
+                commitHash: hash,
+                message: message,
+                relativeDate: relDate,
+                isAnnotated: isAnnotated
+            ))
+        }
+        return tags
+    }
+
+    func createTag(name: String, target: String, message: String, pushToOrigin: Bool) async throws {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        var args = ["tag"]
+        if !cleanMsg.isEmpty {
+            args.append(contentsOf: ["-a", cleanName, "-m", cleanMsg, target])
+        } else {
+            args.append(contentsOf: [cleanName, target])
+        }
+        _ = try await runner.run(args, in: rootURL)
+        if pushToOrigin {
+            _ = try await runner.run(["push", "origin", "refs/tags/\(cleanName)"], in: rootURL)
+        }
+    }
+
+    func pushTag(name: String) async throws {
+        _ = try await runner.run(["push", "origin", "refs/tags/\(name)"], in: rootURL)
+    }
+
+    func deleteTag(name: String) async throws {
+        _ = try await runner.run(["tag", "-d", name], in: rootURL)
+    }
+
+    // MARK: - .gitignore Helper
+
+    func addToGitignore(pattern: String) throws {
+        let clean = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let ignoreURL = rootURL.appendingPathComponent(".gitignore")
+        var existing = (try? String(contentsOf: ignoreURL, encoding: .utf8)) ?? ""
+        let lines = existing.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.contains(clean) { return }
+        if !existing.isEmpty && !existing.hasSuffix("\n") {
+            existing.append("\n")
+        }
+        existing.append(clean + "\n")
+        try existing.write(to: ignoreURL, atomically: true, encoding: .utf8)
+        invalidateDiffCache()
     }
 
     // MARK: - Stashes
@@ -842,6 +1021,78 @@ actor GitRepository {
         _ = try await runner.run(["stash", "drop", ref], in: rootURL)
     }
 
+    func loadStashFiles(ref: String) async throws -> [CommitFileChange] {
+        async let statusTask = runner.run(
+            ["stash", "show", "--include-untracked", "--name-status", "-z", ref],
+            in: rootURL,
+            allowFailure: true
+        )
+        async let numstatTask = runner.run(
+            ["stash", "show", "--include-untracked", "--numstat", "-z", ref],
+            in: rootURL,
+            allowFailure: true
+        )
+        let (statusRes, numstatRes) = try await (statusTask, numstatTask)
+        let stats = parseNumstatZ(numstatRes.stdout)
+        let binaryPaths = parseBinaryPaths(numstatRes.stdout)
+
+        let tokens = splitByNullByte(statusRes.stdout)
+        var files: [CommitFileChange] = []
+        var i = 0
+        while i < tokens.count {
+            let code = tokens[i]
+            i += 1
+            if code.isEmpty { continue }
+            let first = code.first ?? "M"
+            if first == "R" || first == "C" {
+                guard i + 1 < tokens.count else { break }
+                let oldPath = tokens[i]
+                let newPath = tokens[i + 1]
+                i += 2
+                let st = stats[newPath] ?? (0, 0)
+                files.append(CommitFileChange(
+                    commitHash: ref,
+                    path: newPath,
+                    oldPath: oldPath,
+                    kind: mapStatusChar(first),
+                    additions: st.0,
+                    deletions: st.1,
+                    isBinary: binaryPaths.contains(newPath)
+                ))
+            } else {
+                guard i < tokens.count else { break }
+                let path = tokens[i]
+                i += 1
+                let st = stats[path] ?? (0, 0)
+                files.append(CommitFileChange(
+                    commitHash: ref,
+                    path: path,
+                    oldPath: nil,
+                    kind: mapStatusChar(first),
+                    additions: st.0,
+                    deletions: st.1,
+                    isBinary: binaryPaths.contains(path)
+                ))
+            }
+        }
+        return files
+    }
+
+    func loadStashFileDiff(ref: String, file: CommitFileChange, ignoreWhitespace: Bool = false) async throws -> DiffFile {
+        var args = ["stash", "show", "--include-untracked", "-p", "--no-color", "--unified=3"]
+        if ignoreWhitespace {
+            args.append("-w")
+        }
+        args.append(contentsOf: [ref, "--", file.path])
+        let res = try await runner.run(args, in: rootURL, allowFailure: true)
+        return DiffParser.parse(
+            rawDiff: res.stdoutString,
+            path: file.path,
+            oldPath: file.oldPath,
+            isStaged: false
+        )
+    }
+
     // MARK: - Commit Actions
 
     func cherryPick(hash: String) async throws {
@@ -854,8 +1105,34 @@ actor GitRepository {
         invalidateDiffCache()
     }
 
+    func reset(to hash: String, mode: ResetMode) async throws {
+        _ = try await runner.run(["reset", mode.gitFlag, hash], in: rootURL)
+        invalidateDiffCache()
+    }
+
     static func initRepository(at url: URL) async throws {
         _ = try await GitRunner.shared.run(["init"], in: url)
+    }
+
+    static func cloneRepository(from remoteURL: String, into destinationURL: URL) async throws {
+        let parent = destinationURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        _ = try await GitRunner.shared.run(
+            ["clone", "--", remoteURL.trimmingCharacters(in: .whitespacesAndNewlines), destinationURL.path],
+            in: parent
+        )
+    }
+
+    static func suggestedRepoName(from remoteURL: String) -> String {
+        var cleaned = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") {
+            cleaned.removeLast()
+        }
+        if cleaned.hasSuffix(".git") {
+            cleaned.removeLast(4)
+        }
+        let lastComponent = cleaned.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
+        return lastComponent.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Chinese Relative Time & Fast Byte Splitting

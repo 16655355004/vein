@@ -12,7 +12,7 @@ struct HistoryView: View {
                         .font(.system(size: 11.5))
                         .foregroundColor(VeinTheme.textMuted)
 
-                    TextField("搜索提交记录…", text: Binding(
+                    TextField(appState.historySearchScope.placeholder, text: Binding(
                         get: { appState.historySearch },
                         set: { appState.updateHistorySearch($0) }
                     ))
@@ -30,6 +30,35 @@ struct HistoryView: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    Menu {
+                        ForEach(HistorySearchScope.allCases) { scope in
+                            Button {
+                                appState.setHistorySearchScope(scope)
+                            } label: {
+                                if appState.historySearchScope == scope {
+                                    Label(scope.label, systemImage: "checkmark")
+                                } else {
+                                    Text(scope.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(appState.historySearchScope.label)
+                                .font(.system(size: 10.2, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                        .foregroundColor(VeinTheme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(VeinTheme.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("切换历史搜索维度（说明 / 作者 / 路径 / 哈希）")
 
                     Button {
                         appState.showAllBranches.toggle()
@@ -66,14 +95,37 @@ struct HistoryView: View {
                         selectedHash: appState.selectedCommit?.hash,
                         onSelect: { commit in appState.selectCommit(commit) },
                         onCopySHA: { commit in appState.copyToClipboard(commit.hash, label: "已复制 \(commit.shortHash)") },
+                        onCopySubject: { commit in appState.copyToClipboard(commit.subject, label: "已复制提交说明") },
                         onCheckout: { commit in appState.checkoutCommit(commit) },
                         onCreateBranch: { commit in
                             appState.newBranchStartPoint = commit.hash
                             appState.isNewBranchSheetOpen = true
                         },
+                        onCreateTag: { commit in appState.openNewTagSheet(for: commit) },
                         onCherryPick: { commit in appState.cherryPick(commit: commit) },
-                        onRevert: { commit in appState.revert(commit: commit) }
+                        onRevert: { commit in appState.revert(commit: commit) },
+                        onReset: { commit, mode in appState.requestReset(to: commit, mode: mode) }
                     )
+
+                    if appState.hasMoreCommits {
+                        Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+                        Button {
+                            appState.loadMoreCommits()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if appState.isLoadingCommits {
+                                    ProgressView().controlSize(.mini)
+                                }
+                                Text("加载更多历史提交（当前 \(appState.commits.count) 条）")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(VeinTheme.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(VeinTheme.sidebar)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .frame(minWidth: 320, idealWidth: 420, maxWidth: 580)
@@ -151,6 +203,8 @@ private struct CommitInspectorPane: View {
                         Text("\(detail.files.count) 个文件")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundColor(VeinTheme.textSecondary)
+
+                        IgnoreWhitespaceToggle()
 
                         DiffModeToggle()
                     }

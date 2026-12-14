@@ -84,10 +84,71 @@ struct MainView: View {
             NewBranchSheet()
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $appState.isCloneSheetOpen) {
+            CloneRepositorySheet()
+                .environmentObject(appState)
+        }
+        .sheet(isPresented: $appState.isNewTagSheetOpen) {
+            NewTagSheet()
+                .environmentObject(appState)
+        }
+        .sheet(isPresented: Binding(
+            get: { appState.stashPreview != nil },
+            set: { if !$0 { appState.stashPreview = nil } }
+        )) {
+            StashPreviewSheet()
+                .environmentObject(appState)
+        }
+        .sheet(isPresented: $appState.isAIReviewSheetOpen) {
+            AIReviewSheet()
+                .environmentObject(appState)
+                .environmentObject(appState.aiCommit)
+        }
+        .sheet(isPresented: $appState.isUpdateNotesSheetOpen) {
+            UpdateReleaseNotesSheet()
+                .environmentObject(appState)
+                .environmentObject(appState.updater)
+        }
         .sheet(isPresented: $appState.isAISettingsSheetOpen) {
             AISettingsSheet()
                 .environmentObject(appState)
                 .environmentObject(appState.aiCommit)
+        }
+        .confirmationDialog(
+            "确认硬重置到 \(appState.pendingHardResetCommit?.shortHash ?? "")？",
+            isPresented: Binding(
+                get: { appState.pendingHardResetCommit != nil },
+                set: { if !$0 { appState.pendingHardResetCommit = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let commit = appState.pendingHardResetCommit {
+                Button("确认硬重置 (Hard)", role: .destructive) {
+                    appState.executeReset(to: commit, mode: .hard)
+                }
+            }
+            Button("取消", role: .cancel) {
+                appState.pendingHardResetCommit = nil
+            }
+        } message: {
+            if let commit = appState.pendingHardResetCommit {
+                Text("将把当前分支回退到 \(commit.shortHash)（\(commit.subject)），并永久丢弃工作区与暂存区所有未提交修改。")
+            }
+        }
+        .confirmationDialog(
+            "确认安全强推分支 \(appState.status.branchName)？",
+            isPresented: $appState.pendingForcePush,
+            titleVisibility: .visible
+        ) {
+            Button("确认安全强推 (--force-with-lease)", role: .destructive) {
+                appState.pendingForcePush = false
+                appState.push(forceWithLease: true)
+            }
+            Button("取消", role: .cancel) {
+                appState.pendingForcePush = false
+            }
+        } message: {
+            Text("将使用 git push --force-with-lease 覆盖远程分支历史（若远程存在他人新提交会自动保护拒绝）。常用于 Amend 或 Rebase 后同步。")
         }
         .confirmationDialog(
             "确认放弃 \(appState.filePendingDiscard?.fileName ?? "") 的改动？",
@@ -239,17 +300,40 @@ private struct UnifiedHeaderBar: View {
                         HeaderIconButton(
                             icon: "arrow.down",
                             badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
-                            helpText: "拉取 (⇧⌘P)"
+                            helpText: "拉取（\(appState.pullStrategy.shortLabel)，⇧⌘P，右键可切换拉取策略）"
                         ) {
                             appState.pull()
+                        }
+                        .contextMenu {
+                            ForEach(PullStrategy.allCases) { strategy in
+                                Button {
+                                    appState.pullStrategy = strategy
+                                    appState.pull(strategy: strategy)
+                                } label: {
+                                    if appState.pullStrategy == strategy {
+                                        Label("以 \(strategy.label) 拉取", systemImage: "checkmark")
+                                    } else {
+                                        Text("以 \(strategy.label) 拉取")
+                                    }
+                                }
+                            }
                         }
 
                         HeaderIconButton(
                             icon: "arrow.up",
                             badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
-                            helpText: "推送 (⌘P)"
+                            helpText: "推送 (⌘P，右键可安全强推)"
                         ) {
                             appState.push()
+                        }
+                        .contextMenu {
+                            Button("普通推送 (git push)") {
+                                appState.push(forceWithLease: false)
+                            }
+                            Divider()
+                            Button("安全强推 (--force-with-lease)…", role: .destructive) {
+                                appState.pendingForcePush = true
+                            }
                         }
 
                         HeaderIconButton(
@@ -339,6 +423,7 @@ private struct UnifiedHeaderBar: View {
 }
 
 private struct UpdateStatusPill: View {
+    @EnvironmentObject var appState: AppState
     @EnvironmentObject var updater: AppUpdaterService
 
     var body: some View {
@@ -363,7 +448,19 @@ private struct UpdateStatusPill: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("下载并校验 v\(release.version)")
+            .help("下载并校验 v\(release.version)（右键可查看更新日志）")
+            .contextMenu {
+                Button("查看 v\(release.version) 更新日志…") {
+                    appState.isUpdateNotesSheetOpen = true
+                }
+                Button("立即下载更新") {
+                    updater.downloadAndStage(release, silent: false)
+                }
+                Divider()
+                Button("跳过此版本") {
+                    updater.skipVersion(release.version)
+                }
+            }
 
         case .downloading(_, let progress):
             HStack(spacing: 5) {
@@ -414,7 +511,15 @@ private struct UpdateStatusPill: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("已完成 SHA-256 与签名校验，点击原子替换并重启")
+            .help("已完成 SHA-256 与签名校验，点击原子替换并重启（右键查看更新日志）")
+            .contextMenu {
+                Button("查看 v\(release.version) 更新日志…") {
+                    appState.isUpdateNotesSheetOpen = true
+                }
+                Button("立即重启更新") {
+                    updater.applyStagedUpdateAndRestart()
+                }
+            }
 
         case .installing:
             HStack(spacing: 5) {
@@ -536,6 +641,27 @@ private struct WelcomeEmptyView: View {
                     .padding(.vertical, 8.5)
                     .background(VeinTheme.accent)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    appState.isCloneSheetOpen = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(size: 11))
+                        Text("克隆远程仓库…")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundColor(VeinTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8.5)
+                    .background(VeinTheme.elevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(VeinTheme.hairline, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
 

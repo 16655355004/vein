@@ -43,6 +43,80 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum PullStrategy: String, CaseIterable, Identifiable {
+    case rebase
+    case merge
+    case ffOnly
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .rebase: return "变基拉取 (Rebase)"
+        case .merge: return "合并拉取 (Merge)"
+        case .ffOnly: return "仅快进 (FF-Only)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .rebase: return "Rebase"
+        case .merge: return "Merge"
+        case .ffOnly: return "FF-Only"
+        }
+    }
+}
+
+enum ResetMode: String, CaseIterable, Identifiable {
+    case soft
+    case mixed
+    case hard
+
+    var id: String { rawValue }
+    var gitFlag: String { "--\(rawValue)" }
+
+    var label: String {
+        switch self {
+        case .soft: return "软重置 (Soft)"
+        case .mixed: return "混合重置 (Mixed)"
+        case .hard: return "硬重置 (Hard)"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .soft: return "仅回退 HEAD，所有改动保留在暂存区"
+        case .mixed: return "回退 HEAD 与暂存区，改动保留在工作区"
+        case .hard: return "永久丢弃工作区与暂存区所有未提交改动"
+        }
+    }
+}
+
+enum HistorySearchScope: String, CaseIterable, Identifiable {
+    case message
+    case author
+    case path
+    case hash
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .message: return "说明"
+        case .author: return "作者"
+        case .path: return "路径"
+        case .hash: return "哈希"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .message: return "搜索提交说明…"
+        case .author: return "按作者名或邮箱筛选…"
+        case .path: return "按文件路径筛选…"
+        case .hash: return "输入提交哈希前缀…"
+        }
+    }
+}
+
 // MARK: - Repository Metadata
 
 struct RepositoryInfo: Identifiable, Hashable, Codable {
@@ -161,6 +235,60 @@ struct StashEntry: Identifiable, Hashable {
     let message: String
     let relativeDate: String
     let branch: String?
+}
+
+struct TagInfo: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let commitHash: String
+    let message: String
+    let relativeDate: String
+    let isAnnotated: Bool
+}
+
+struct StashPreviewState: Equatable {
+    let stash: StashEntry
+    var files: [CommitFileChange]
+    var selectedFile: CommitFileChange?
+    var diff: DiffFile?
+    var isLoading: Bool
+}
+
+enum ConflictResolutionChoice {
+    case ours
+    case theirs
+    case both
+}
+
+struct ConflictBlock: Identifiable, Equatable {
+    let id: Int
+    let startLine: Int // 1-based line number in file
+    let oursLabel: String
+    let theirsLabel: String
+    let oursLines: [String]
+    let baseLines: [String]?
+    let theirsLines: [String]
+}
+
+struct ConflictDocument: Equatable {
+    enum Segment: Equatable {
+        case normal([String])
+        case conflict(ConflictBlock)
+    }
+
+    let path: String
+    let lineEnding: String
+    let trailingNewline: Bool
+    let segments: [Segment]
+
+    var conflicts: [ConflictBlock] {
+        segments.compactMap {
+            if case .conflict(let block) = $0 { return block }
+            return nil
+        }
+    }
+
+    var hasConflicts: Bool { !conflicts.isEmpty }
 }
 
 // MARK: - Commits & Graph

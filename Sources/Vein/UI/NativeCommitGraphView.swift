@@ -8,10 +8,13 @@ struct NativeCommitGraphView: NSViewRepresentable {
     let selectedHash: String?
     let onSelect: (CommitSummary) -> Void
     let onCopySHA: (CommitSummary) -> Void
+    let onCopySubject: (CommitSummary) -> Void
     let onCheckout: (CommitSummary) -> Void
     let onCreateBranch: (CommitSummary) -> Void
+    let onCreateTag: (CommitSummary) -> Void
     let onCherryPick: (CommitSummary) -> Void
     let onRevert: (CommitSummary) -> Void
+    let onReset: (CommitSummary, ResetMode) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -128,11 +131,19 @@ struct NativeCommitGraphView: NSViewRepresentable {
             copyItem.target = self
             menu.addItem(copyItem)
 
+            let copyMsgItem = NSMenuItem(title: "复制提交说明", action: #selector(handleCopySubject), keyEquivalent: "")
+            copyMsgItem.target = self
+            menu.addItem(copyMsgItem)
+
             menu.addItem(.separator())
 
             let branchItem = NSMenuItem(title: "从此提交新建分支…", action: #selector(handleCreateBranch), keyEquivalent: "")
             branchItem.target = self
             menu.addItem(branchItem)
+
+            let tagItem = NSMenuItem(title: "从此提交新建标签…", action: #selector(handleCreateTag), keyEquivalent: "")
+            tagItem.target = self
+            menu.addItem(tagItem)
 
             let checkoutItem = NSMenuItem(title: "检出此提交", action: #selector(handleCheckout), keyEquivalent: "")
             checkoutItem.target = self
@@ -147,13 +158,39 @@ struct NativeCommitGraphView: NSViewRepresentable {
             let revertItem = NSMenuItem(title: "还原此提交 (Revert)", action: #selector(handleRevert), keyEquivalent: "")
             revertItem.target = self
             menu.addItem(revertItem)
+
+            menu.addItem(.separator())
+
+            let resetRoot = NSMenuItem(title: "重置当前分支到此提交", action: nil, keyEquivalent: "")
+            let resetSubmenu = NSMenu()
+            let softItem = NSMenuItem(title: "软重置 (Soft) — 保留改动在暂存区", action: #selector(handleResetSoft), keyEquivalent: "")
+            softItem.target = self
+            resetSubmenu.addItem(softItem)
+
+            let mixedItem = NSMenuItem(title: "混合重置 (Mixed) — 保留改动在工作区", action: #selector(handleResetMixed), keyEquivalent: "")
+            mixedItem.target = self
+            resetSubmenu.addItem(mixedItem)
+
+            resetSubmenu.addItem(.separator())
+
+            let hardItem = NSMenuItem(title: "硬重置 (Hard)… — 丢弃所有未提交改动", action: #selector(handleResetHard), keyEquivalent: "")
+            hardItem.target = self
+            resetSubmenu.addItem(hardItem)
+
+            resetRoot.submenu = resetSubmenu
+            menu.addItem(resetRoot)
         }
 
         @objc private func handleCopySHA() { if let c = contextCommit { parent.onCopySHA(c) } }
+        @objc private func handleCopySubject() { if let c = contextCommit { parent.onCopySubject(c) } }
         @objc private func handleCreateBranch() { if let c = contextCommit { parent.onCreateBranch(c) } }
+        @objc private func handleCreateTag() { if let c = contextCommit { parent.onCreateTag(c) } }
         @objc private func handleCheckout() { if let c = contextCommit { parent.onCheckout(c) } }
         @objc private func handleCherryPick() { if let c = contextCommit { parent.onCherryPick(c) } }
         @objc private func handleRevert() { if let c = contextCommit { parent.onRevert(c) } }
+        @objc private func handleResetSoft() { if let c = contextCommit { parent.onReset(c, .soft) } }
+        @objc private func handleResetMixed() { if let c = contextCommit { parent.onReset(c, .mixed) } }
+        @objc private func handleResetHard() { if let c = contextCommit { parent.onReset(c, .hard) } }
     }
 }
 

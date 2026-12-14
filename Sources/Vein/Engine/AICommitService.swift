@@ -90,6 +90,7 @@ enum AICommitError: LocalizedError {
 final class AICommitService: ObservableObject {
     @Published var config: AIConfig
     @Published var isGenerating: Bool = false
+    @Published var isReviewing: Bool = false
 
     private static let baseURLKey = "com.vein.ai.baseURL"
     private static let modelKey = "com.vein.ai.model"
@@ -97,6 +98,7 @@ final class AICommitService: ObservableObject {
     private static let keychainAccount = "openai_compatible_api_key"
 
     private var activeTask: Task<String, Error>?
+    private var reviewTask: Task<String, Error>?
 
     init() {
         let savedBase = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? AIConfig.defaultBaseURL
@@ -129,6 +131,43 @@ final class AICommitService: ObservableObject {
         activeTask?.cancel()
         activeTask = nil
         isGenerating = false
+    }
+
+    func cancelReview() {
+        reviewTask?.cancel()
+        reviewTask = nil
+        isReviewing = false
+    }
+
+    func reviewDiff(from diffContext: String) async throws -> String {
+        guard config.isConfigured else {
+            throw AICommitError.notConfigured
+        }
+        guard let endpointURL = config.normalizedCompletionsURL else {
+            throw AICommitError.invalidEndpoint
+        }
+        let trimmedDiff = diffContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDiff.isEmpty else {
+            throw AICommitError.emptyDiff
+        }
+
+        reviewTask?.cancel()
+        isReviewing = true
+        defer { isReviewing = false }
+
+        let currentConfig = config
+        let task = Task.detached(priority: .userInitiated) { () throws -> String in
+            try await Self.requestDiffReview(
+                endpointURL: endpointURL,
+                model: currentConfig.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                apiKey: currentConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                diffContext: trimmedDiff
+            )
+        }
+        reviewTask = task
+        let result = try await task.value
+        reviewTask = nil
+        return result
     }
 
     func generateCommitMessage(from diffContext: String) async throws -> String {
@@ -217,6 +256,63 @@ final class AICommitService: ObservableObject {
             throw AICommitError.invalidResponse
         }
         return cleaned
+    }
+
+    nonisolated private static func requestDiffReview(
+        endpointURL: URL,
+        model: String,
+        apiKey: String,
+        diffContext: String
+    ) async throws -> String {
+        let systemPrompt = """
+        你是一名严谨的资深代码审查工程师。请对提供的 Git 改动进行提交前快速代码审查，用简洁中文输出：
+        1. 重点检查：逻辑 Bug、边界条件、并发/内存风险、错误处理遗漏、硬编码密钥或敏感信息、遗留调试代码（print/console.log/TODO）。
+        2. 若发现问题，按严重程度用清晰要点列出（包含文件名与简短修改建议，最多 6 条）。
+        3. 若改动整体健康、无明显风险，直接简明说明「未发现明显风险」，并给出 1 句核心变更总结。
+        4. 不要啰嗦客套，保持高信息密度、易扫读的纯文本/轻列表排版。
+        """
+
+        let payload: [String: Any] = [
+            "model": model,
+            "temperature": 0.15,
+            "max_tokens": 700,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": "请审查以下即将提交的 Git 改动：\n\n\(diffContext)"]
+            ]
+        ]
+
+        var request = URLRequest(url: endpointURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 35
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Vein-Git-Client", forHTTPHeaderField: "User-Agent")
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try Task.checkCancellation()
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let errMsg = extractErrorMessage(from: data)
+            throw AICommitError.httpError(http.statusCode, errMsg)
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any],
+              let rawContent = message["content"] as? String else {
+            throw AICommitError.invalidResponse
+        }
+
+        let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AICommitError.invalidResponse
+        }
+        return trimmed
     }
 
     nonisolated static func cleanGeneratedMessage(_ raw: String) -> String {

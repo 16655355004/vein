@@ -4,21 +4,65 @@ struct ChangesView: View {
     @EnvironmentObject var appState: AppState
     @State private var sidebarWidth: CGFloat = 278
 
+    private var filteredStaged: [FileChange] {
+        filterFiles(appState.status.staged)
+    }
+
+    private var filteredUnstaged: [FileChange] {
+        filterFiles(appState.status.unstaged)
+    }
+
+    private func filterFiles(_ files: [FileChange]) -> [FileChange] {
+        let q = appState.changesFileFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return files }
+        return files.filter { $0.path.lowercased().contains(q) }
+    }
+
     var body: some View {
         HSplitView {
-            // Left Sidebar: Changes + Commit Composer
+            // Left Sidebar: Operation Banner + File Filter + Changes + Commit Composer
             VStack(spacing: 0) {
+                RepoOperationBanner()
+
                 if appState.status.hasChanges {
+                    // 轻量文件筛选栏
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(VeinTheme.textMuted)
+                        TextField("筛选变更文件…", text: $appState.changesFileFilter)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(VeinTheme.textPrimary)
+                        if !appState.changesFileFilter.isEmpty {
+                            Button {
+                                appState.changesFileFilter = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(VeinTheme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(VeinTheme.sidebar)
+
+                    Rectangle()
+                        .fill(VeinTheme.hairline)
+                        .frame(height: 1)
+
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            if !appState.status.staged.isEmpty {
+                            if !filteredStaged.isEmpty {
                                 ChangeSectionHeader(
                                     title: "已暂存",
-                                    count: appState.status.staged.count,
+                                    count: filteredStaged.count,
                                     actionLabel: "取消全部",
                                     onAction: { appState.unstageAll() }
                                 )
-                                ForEach(appState.status.staged) { file in
+                                ForEach(filteredStaged) { file in
                                     FileChangeRow(
                                         file: file,
                                         isSelected: appState.selectedFile?.id == file.id,
@@ -29,16 +73,16 @@ struct ChangesView: View {
                                 }
                             }
 
-                            if !appState.status.unstaged.isEmpty {
+                            if !filteredUnstaged.isEmpty {
                                 ChangeSectionHeader(
                                     title: "未暂存",
-                                    count: appState.status.unstaged.count,
+                                    count: filteredUnstaged.count,
                                     actionLabel: "暂存全部",
                                     onAction: { appState.stageAll() }
                                 )
-                                .padding(.top, appState.status.staged.isEmpty ? 0 : 10)
+                                .padding(.top, filteredStaged.isEmpty ? 0 : 10)
 
-                                ForEach(appState.status.unstaged) { file in
+                                ForEach(filteredUnstaged) { file in
                                     FileChangeRow(
                                         file: file,
                                         isSelected: appState.selectedFile?.id == file.id,
@@ -47,6 +91,14 @@ struct ChangesView: View {
                                         onDiscard: { appState.confirmDiscard(file) }
                                     )
                                 }
+                            }
+
+                            if filteredStaged.isEmpty && filteredUnstaged.isEmpty {
+                                Text("没有匹配的变更文件")
+                                    .font(.system(size: 11.8))
+                                    .foregroundColor(VeinTheme.textMuted)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 32)
                             }
                         }
                         .padding(.vertical, 8)
@@ -114,6 +166,7 @@ private struct ChangeSectionHeader: View {
 // MARK: - File Row
 
 private struct FileChangeRow: View {
+    @EnvironmentObject var appState: AppState
     let file: FileChange
     let isSelected: Bool
     let onSelect: () -> Void
@@ -206,6 +259,22 @@ private struct FileChangeRow: View {
             if !file.isStaged {
                 Button("放弃改动…", role: .destructive) { onDiscard() }
             }
+            Divider()
+            Button("复制相对路径") {
+                appState.copyToClipboard(file.path, label: "已复制路径")
+            }
+            Button("在访达中显示") {
+                appState.revealInFinder(relativePath: file.path)
+            }
+            Button("用默认应用打开") {
+                appState.openFileInDefaultApp(relativePath: file.path)
+            }
+            if !file.isStaged && file.kind != .deleted {
+                Divider()
+                Button("添加到 .gitignore") {
+                    appState.addFileToGitignore(file)
+                }
+            }
         }
     }
 }
@@ -237,6 +306,7 @@ private struct CommitComposerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var aiCommit: AICommitService
     @State private var isAIHovered = false
+    @State private var isReviewHovered = false
     @State private var isSettingsHovered = false
 
     private var canCommit: Bool {
@@ -337,6 +407,29 @@ private struct CommitComposerView: View {
                 Spacer(minLength: 4)
 
                 Button {
+                    appState.reviewChangesWithAI()
+                } label: {
+                    Group {
+                        if aiCommit.isReviewing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.72)
+                        } else {
+                            Image(systemName: "checkmark.shield")
+                                .font(.system(size: 10.8, weight: .medium))
+                                .foregroundColor(isReviewHovered ? VeinTheme.accent : VeinTheme.textMuted)
+                        }
+                    }
+                    .frame(width: 20, height: 20)
+                    .background(isReviewHovered ? VeinTheme.elevated : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isReviewHovered = $0 }
+                .disabled(!appState.status.hasChanges && !aiCommit.isReviewing)
+                .help("AI 提交前代码审查 (⇧⌥⌘R)")
+
+                Button {
                     appState.openAISettings(autoGenerateOnSave: false)
                 } label: {
                     Image(systemName: "slider.horizontal.3")
@@ -348,7 +441,7 @@ private struct CommitComposerView: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { isSettingsHovered = $0 }
-                .help("配置 AI 提交说明接口")
+                .help("配置 AI 接口")
             }
 
             // 第二行：操作按钮
@@ -453,6 +546,8 @@ private struct DiffWorkspacePane: View {
                         .foregroundColor(VeinTheme.textSecondary)
                     }
 
+                    IgnoreWhitespaceToggle()
+
                     DiffModeToggle()
 
                     Button {
@@ -462,7 +557,7 @@ private struct DiffWorkspacePane: View {
                             appState.stageFile(file)
                         }
                     } label: {
-                        Text(file.isStaged ? "取消暂存" : "暂存文件")
+                        Text(file.isStaged ? "取消暂存" : (file.kind == .unmerged ? "标记已解决" : "暂存文件"))
                             .font(.system(size: 11.2, weight: .medium))
                             .foregroundColor(VeinTheme.textPrimary)
                             .padding(.horizontal, 9)
@@ -484,8 +579,10 @@ private struct DiffWorkspacePane: View {
                     .fill(VeinTheme.hairline)
                     .frame(height: 1)
 
-                // Content
-                if let diff = appState.currentWorkingDiff {
+                // Content: 冲突文件优先使用内置冲突解决视图
+                if file.kind == .unmerged, let conflictDoc = appState.currentConflictDoc {
+                    ConflictResolverView(file: file, document: conflictDoc)
+                } else if let diff = appState.currentWorkingDiff {
                     if diff.isBinary {
                         DiffPlaceholderView(icon: "doc.zipper", title: "二进制文件已变更", subtitle: file.path)
                     } else if diff.isTooLarge {
@@ -514,6 +611,30 @@ private struct DiffWorkspacePane: View {
                 subtitle: "修改文件即可实时预览，或按 ⌘K 呼出命令面板"
             )
         }
+    }
+}
+
+struct IgnoreWhitespaceToggle: View {
+    @EnvironmentObject var appState: AppState
+
+    var body: some View {
+        Button {
+            appState.ignoreWhitespace.toggle()
+        } label: {
+            Text("忽略空白")
+                .font(.system(size: 10.6, weight: appState.ignoreWhitespace ? .semibold : .medium))
+                .foregroundColor(appState.ignoreWhitespace ? VeinTheme.accent : VeinTheme.textMuted)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 4)
+                .background(appState.ignoreWhitespace ? VeinTheme.accent.opacity(0.14) : VeinTheme.sidebar)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(appState.ignoreWhitespace ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(appState.ignoreWhitespace ? "当前已忽略空白字符改动 (git diff -w)" : "点击忽略缩进与空白字符改动")
     }
 }
 

@@ -10,6 +10,17 @@ final class AppState: ObservableObject {
     @Published var recentRepos: [RepositoryInfo] = []
     @Published var activeTab: AppTab = .changes
     @Published var diffDisplayMode: DiffDisplayMode = .unified
+    @Published var ignoreWhitespace: Bool = false {
+        didSet {
+            UserDefaults.standard.set(ignoreWhitespace, forKey: Self.ignoreWhitespaceKey)
+            reloadVisibleDiffs()
+        }
+    }
+    @Published var pullStrategy: PullStrategy = .rebase {
+        didSet {
+            UserDefaults.standard.set(pullStrategy.rawValue, forKey: Self.pullStrategyKey)
+        }
+    }
     @Published var appearance: AppAppearance = .dark {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
@@ -21,12 +32,15 @@ final class AppState: ObservableObject {
     @Published var status: RepoStatusSummary = RepoStatusSummary()
     @Published var branches: [BranchInfo] = []
     @Published var stashes: [StashEntry] = []
+    @Published var tags: [TagInfo] = []
     @Published var commits: [CommitSummary] = []
     @Published var graphRows: [GraphRowLayout] = []
 
     // MARK: - Changes Selection & Diff
+    @Published var changesFileFilter: String = ""
     @Published var selectedFile: FileChange?
     @Published var currentWorkingDiff: DiffFile?
+    @Published var currentConflictDoc: ConflictDocument?
     @Published var selectedDiffLineIDs: Set<Int> = []
     @Published var commitMessage: String = ""
     @Published var isAmend: Bool = false
@@ -38,6 +52,9 @@ final class AppState: ObservableObject {
 
     // MARK: - History Selection & Diff
     @Published var historySearch: String = ""
+    @Published var historySearchScope: HistorySearchScope = .message
+    @Published var commitLimit: Int = 600
+    @Published var hasMoreCommits: Bool = false
     @Published var showAllBranches: Bool = true
     @Published var selectedCommit: CommitSummary?
     @Published var selectedCommitDetail: CommitDetail?
@@ -49,10 +66,22 @@ final class AppState: ObservableObject {
     @Published var isBranchPopoverOpen: Bool = false
     @Published var isRepoPopoverOpen: Bool = false
     @Published var isNewBranchSheetOpen: Bool = false
+    @Published var isCloneSheetOpen: Bool = false
+    @Published var isCloning: Bool = false
+    @Published var isNewTagSheetOpen: Bool = false
+    @Published var tagTargetCommit: CommitSummary? = nil
     @Published var isAISettingsSheetOpen: Bool = false
     @Published var generateAIAfterSettingsSave: Bool = false
+    @Published var reviewAIAfterSettingsSave: Bool = false
+    @Published var isAIReviewSheetOpen: Bool = false
+    @Published var aiReviewResult: String = ""
+    @Published var aiReviewError: String? = nil
+    @Published var isUpdateNotesSheetOpen: Bool = false
+    @Published var stashPreview: StashPreviewState? = nil
     @Published var newBranchStartPoint: String? = nil
     @Published var filePendingDiscard: FileChange? = nil
+    @Published var pendingHardResetCommit: CommitSummary? = nil
+    @Published var pendingForcePush: Bool = false
     @Published var isSyncing: Bool = false
     @Published var isLoadingStatus: Bool = false
     @Published var isLoadingCommits: Bool = false
@@ -73,6 +102,8 @@ final class AppState: ObservableObject {
     private static let appearanceKey = "com.vein.appearance"
     private static let diffModeKey = "com.vein.diffDisplayMode"
     private static let autoPushKey = "com.vein.autoPushAfterCommit"
+    private static let pullStrategyKey = "com.vein.pullStrategy"
+    private static let ignoreWhitespaceKey = "com.vein.ignoreWhitespace"
 
     init() {
         loadPreferences()
@@ -99,6 +130,11 @@ final class AppState: ObservableObject {
            let parsed = DiffDisplayMode(rawValue: rawMode) {
             self.diffDisplayMode = parsed
         }
+        if let rawStrategy = UserDefaults.standard.string(forKey: Self.pullStrategyKey),
+           let parsed = PullStrategy(rawValue: rawStrategy) {
+            self.pullStrategy = parsed
+        }
+        self.ignoreWhitespace = UserDefaults.standard.bool(forKey: Self.ignoreWhitespaceKey)
         self.autoPushAfterCommit = UserDefaults.standard.bool(forKey: Self.autoPushKey)
         if let data = UserDefaults.standard.data(forKey: Self.recentReposKey),
            let decoded = try? JSONDecoder().decode([RepositoryInfo].self, from: data) {
@@ -119,6 +155,15 @@ final class AppState: ObservableObject {
 
     func toggleDiffDisplayMode() {
         setDiffDisplayMode(diffDisplayMode == .unified ? .split : .unified)
+    }
+
+    func reloadVisibleDiffs() {
+        if let file = selectedFile {
+            loadDiff(for: file)
+        }
+        if let commitFile = selectedCommitFile {
+            selectCommitFile(commitFile)
+        }
     }
 
     func applyWindowAppearance() {
@@ -167,15 +212,21 @@ final class AppState: ObservableObject {
         saveRecentRepos()
 
         // Reset view state cleanly
+        changesFileFilter = ""
         selectedFile = nil
         currentWorkingDiff = nil
+        currentConflictDoc = nil
         selectedDiffLineIDs = []
         selectedCommit = nil
         selectedCommitDetail = nil
         selectedCommitFile = nil
         currentCommitDiff = nil
         historySearch = ""
+        historySearchScope = .message
+        commitLimit = 600
+        hasMoreCommits = false
         isAmend = false
+        stashPreview = nil
 
         setupWatcher(for: root.path)
         refreshAll(includeCommits: true)
@@ -234,13 +285,15 @@ final class AppState: ObservableObject {
                 async let statusTask = repo.loadStatus()
                 async let branchesTask = repo.loadBranches()
                 async let stashesTask = repo.loadStashes()
+                async let tagsTask = repo.loadTags()
 
-                let (newStatus, newBranches, newStashes) = try await (statusTask, branchesTask, stashesTask)
+                let (newStatus, newBranches, newStashes, newTags) = try await (statusTask, branchesTask, stashesTask, tagsTask)
                 try Task.checkCancellation()
 
                 self.status = newStatus
                 self.branches = newBranches
                 self.stashes = newStashes
+                self.tags = newTags
                 self.isLoadingStatus = false
 
                 self.reconcileSelectedFile()
@@ -262,21 +315,28 @@ final class AppState: ObservableObject {
     func reloadCommits(silent: Bool = false) async {
         guard let repo = repository else { return }
         if !silent { isLoadingCommits = true }
+        let limit = commitLimit
+        let search = historySearch
+        let scope = historySearchScope
+        let allBranches = showAllBranches
         do {
-            let loaded = try await repo.loadCommits(limit: 600, search: historySearch, allBranches: showAllBranches)
+            let loaded = try await repo.loadCommits(limit: limit + 1, search: search, scope: scope, allBranches: allBranches)
             try Task.checkCancellation()
+            let hasMore = loaded.count > limit
+            let trimmedLoaded = hasMore ? Array(loaded.prefix(limit)) : loaded
             let layout = await Task.detached(priority: .userInitiated) {
-                GraphLayoutEngine.computeLayout(for: loaded)
+                GraphLayoutEngine.computeLayout(for: trimmedLoaded)
             }.value
             try Task.checkCancellation()
 
-            self.commits = loaded
+            self.commits = trimmedLoaded
             self.graphRows = layout
+            self.hasMoreCommits = hasMore
             self.isLoadingCommits = false
 
-            if let selected = selectedCommit, loaded.contains(where: { $0.hash == selected.hash }) {
+            if let selected = selectedCommit, trimmedLoaded.contains(where: { $0.hash == selected.hash }) {
                 // keep existing selection
-            } else if let first = loaded.first {
+            } else if let first = trimmedLoaded.first {
                 selectCommit(first)
             } else {
                 selectedCommit = nil
@@ -291,6 +351,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    func loadMoreCommits() {
+        commitLimit += 600
+        Task { await reloadCommits(silent: false) }
+    }
+
     func updateHistorySearch(_ query: String) {
         historySearch = query
         searchTask?.cancel()
@@ -298,6 +363,13 @@ final class AppState: ObservableObject {
             try? await Task.sleep(nanoseconds: 160_000_000)
             guard !Task.isCancelled else { return }
             await self?.reloadCommits(silent: true)
+        }
+    }
+
+    func setHistorySearchScope(_ scope: HistorySearchScope) {
+        historySearchScope = scope
+        if !historySearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Task { await reloadCommits(silent: true) }
         }
     }
 
@@ -336,10 +408,18 @@ final class AppState: ObservableObject {
     private func loadDiff(for file: FileChange) {
         guard let repo = repository else { return }
         workingDiffTask?.cancel()
+        let ignoreWS = ignoreWhitespace
         workingDiffTask = Task { [weak self] in
             guard let self else { return }
+            if file.kind == .unmerged {
+                let conflictDoc = await repo.readConflictDocument(path: file.path)
+                guard !Task.isCancelled else { return }
+                self.currentConflictDoc = conflictDoc
+            } else {
+                self.currentConflictDoc = nil
+            }
             do {
-                let diff = try await repo.loadWorkingDiff(for: file)
+                let diff = try await repo.loadWorkingDiff(for: file, ignoreWhitespace: ignoreWS)
                 try Task.checkCancellation()
                 self.currentWorkingDiff = diff
                 self.selectedDiffLineIDs = []
@@ -383,10 +463,11 @@ final class AppState: ObservableObject {
         selectedCommitFile = file
         commitDiffTask?.cancel()
         guard let repo = repository else { return }
+        let ignoreWS = ignoreWhitespace
         commitDiffTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let diff = try await repo.loadCommitFileDiff(commitHash: file.commitHash, file: file)
+                let diff = try await repo.loadCommitFileDiff(commitHash: file.commitHash, file: file, ignoreWhitespace: ignoreWS)
                 try Task.checkCancellation()
                 self.currentCommitDiff = diff
             } catch is CancellationError {
@@ -629,12 +710,54 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openAISettings(autoGenerateOnSave: Bool = false) {
+    func openAISettings(autoGenerateOnSave: Bool = false, autoReviewOnSave: Bool = false) {
         generateAIAfterSettingsSave = autoGenerateOnSave
+        reviewAIAfterSettingsSave = autoReviewOnSave
         isAISettingsSheetOpen = true
     }
 
-    // MARK: - Sync (Fetch / Pull / Push)
+    func reviewChangesWithAI() {
+        if aiCommit.isReviewing {
+            aiCommit.cancelReview()
+            showToast("已取消 AI 代码审查")
+            return
+        }
+
+        guard aiCommit.config.isConfigured else {
+            openAISettings(autoGenerateOnSave: false, autoReviewOnSave: true)
+            return
+        }
+
+        guard let repo = repository else { return }
+        guard status.hasChanges else {
+            showToast("当前工作区没有可审查的改动", isError: true)
+            return
+        }
+
+        let stagedSnapshot = status.staged
+        let unstagedSnapshot = status.unstaged
+        aiReviewResult = ""
+        aiReviewError = nil
+        isAIReviewSheetOpen = true
+
+        Task {
+            let context = await repo.loadCommitDiffSummary(staged: stagedSnapshot, unstaged: unstagedSnapshot)
+            guard !context.isEmpty else {
+                aiReviewError = "未检测到可分析的文本改动"
+                return
+            }
+            do {
+                let report = try await aiCommit.reviewDiff(from: context)
+                aiReviewResult = report
+            } catch is CancellationError {
+                // 用户取消
+            } catch {
+                aiReviewError = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Sync (Fetch / Pull / Push / Force Push)
 
     func fetch() {
         guard let repo = repository, !isSyncing else { return }
@@ -651,22 +774,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    func pull() {
+    func pull(strategy: PullStrategy? = nil) {
         guard let repo = repository, !isSyncing else { return }
+        let chosen = strategy ?? pullStrategy
         isSyncing = true
         Task {
             defer { isSyncing = false }
             do {
-                try await repo.pull()
+                try await repo.pull(strategy: chosen)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("已拉取最新代码")
+                showToast("已拉取最新代码（\(chosen.shortLabel)）")
             } catch {
+                refreshAll(includeCommits: true, silent: true)
                 showToast(error.localizedDescription, isError: true)
             }
         }
     }
 
-    func push() {
+    func push(forceWithLease: Bool = false) {
         guard let repo = repository, !isSyncing else { return }
         let branchName = status.branchName
         let hasUpstream = status.upstream != nil
@@ -674,13 +799,125 @@ final class AppState: ObservableObject {
         Task {
             defer { isSyncing = false }
             do {
-                try await repo.push(branchName: branchName, hasUpstream: hasUpstream)
+                try await repo.push(branchName: branchName, hasUpstream: hasUpstream, forceWithLease: forceWithLease)
                 refreshAll(includeCommits: true, silent: true)
-                showToast("已推送分支 \(branchName)")
+                showToast(forceWithLease ? "已安全强推分支 \(branchName)" : "已推送分支 \(branchName)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
         }
+    }
+
+    // MARK: - Conflict Resolution & In-Progress Operations
+
+    func resolveConflictBlock(_ blockID: Int, choice: ConflictResolutionChoice) {
+        guard let repo = repository, let doc = currentConflictDoc else { return }
+        let updated = ConflictParser.resolve(document: doc, blockID: blockID, choice: choice)
+        Task {
+            do {
+                try await repo.writeWorkingFile(path: doc.path, content: updated)
+                let newDoc = ConflictParser.parse(content: updated, path: doc.path)
+                self.currentConflictDoc = newDoc
+                if !newDoc.hasConflicts {
+                    showToast("此文件所有冲突已解决，可点击「标记已解决并暂存」")
+                }
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func resolveAllConflictsInCurrentFile(choice: ConflictResolutionChoice) {
+        guard let repo = repository, let doc = currentConflictDoc else { return }
+        let updated = ConflictParser.resolveAll(document: doc, choice: choice)
+        Task {
+            do {
+                try await repo.writeWorkingFile(path: doc.path, content: updated)
+                self.currentConflictDoc = ConflictParser.parse(content: updated, path: doc.path)
+                showToast("已解决全部冲突块，请确认后暂存")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func resolveConflictUsingGitSide(path: String, useOurs: Bool) {
+        guard let repo = repository else { return }
+        Task {
+            do {
+                try await repo.resolveConflictWholeFile(path: path, useOurs: useOurs)
+                refreshAll(includeCommits: false, silent: true)
+                showToast(useOurs ? "已采用当前版本并暂存" : "已采用传入版本并暂存")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func continueRepoOperation() {
+        guard let repo = repository, status.repoState != .clean else { return }
+        let state = status.repoState
+        Task {
+            do {
+                try await repo.continueOperation(state: state)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已完成\(state.badgeText ?? "操作")")
+            } catch {
+                refreshAll(includeCommits: true, silent: true)
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func abortRepoOperation() {
+        guard let repo = repository, status.repoState != .clean else { return }
+        let state = status.repoState
+        Task {
+            do {
+                try await repo.abortOperation(state: state)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已中止\(state.badgeText ?? "操作")")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    // MARK: - Clone, .gitignore, External Editor
+
+    func cloneRepository(remoteURL: String, destinationURL: URL) {
+        guard !isCloning else { return }
+        isCloning = true
+        Task {
+            defer { isCloning = false }
+            do {
+                try await GitRepository.cloneRepository(from: remoteURL, into: destinationURL)
+                isCloneSheetOpen = false
+                openRepository(at: destinationURL)
+                showToast("已克隆并打开 \(destinationURL.lastPathComponent)")
+            } catch {
+                showToast("克隆失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func addFileToGitignore(_ file: FileChange) {
+        guard let repo = repository else { return }
+        Task {
+            do {
+                try await repo.addToGitignore(pattern: file.path)
+                refreshAll(includeCommits: false, silent: true)
+                showToast("已将 \(file.fileName) 添加到 .gitignore")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func openFileInDefaultApp(relativePath: String) {
+        guard let repo = currentRepo else { return }
+        let url = repo.url.appendingPathComponent(relativePath)
+        NSWorkspace.shared.open(url)
     }
 
     // MARK: - Branches & Stashes & Commit Actions
@@ -738,7 +975,108 @@ final class AppState: ObservableObject {
                 refreshAll(includeCommits: true, silent: true)
                 showToast("已合并分支 \(branch.name)")
             } catch {
+                refreshAll(includeCommits: true, silent: true)
                 showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func rebaseBranch(_ branch: BranchInfo) {
+        guard let repo = repository else { return }
+        isBranchPopoverOpen = false
+        Task {
+            do {
+                try await repo.rebase(onto: branch.name)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已变基到分支 \(branch.name)")
+            } catch {
+                refreshAll(includeCommits: true, silent: true)
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    // MARK: - Tags
+
+    func openNewTagSheet(for commit: CommitSummary) {
+        tagTargetCommit = commit
+        isNewTagSheetOpen = true
+    }
+
+    func createTag(name: String, message: String, pushToOrigin: Bool) {
+        guard let repo = repository, let target = tagTargetCommit else { return }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        isNewTagSheetOpen = false
+        tagTargetCommit = nil
+        Task {
+            do {
+                try await repo.createTag(name: clean, target: target.hash, message: message, pushToOrigin: pushToOrigin)
+                refreshAll(includeCommits: true, silent: true)
+                showToast(pushToOrigin ? "已创建并推送标签 \(clean)" : "已创建标签 \(clean)")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func pushTag(_ tag: TagInfo) {
+        guard let repo = repository else { return }
+        Task {
+            do {
+                try await repo.pushTag(name: tag.name)
+                showToast("已推送标签 \(tag.name) 到远程")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func deleteTag(_ tag: TagInfo) {
+        guard let repo = repository else { return }
+        Task {
+            do {
+                try await repo.deleteTag(name: tag.name)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已删除本地标签 \(tag.name)")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    // MARK: - Stash Preview
+
+    func openStashPreview(_ stash: StashEntry) {
+        guard let repo = repository else { return }
+        isBranchPopoverOpen = false
+        stashPreview = StashPreviewState(stash: stash, files: [], selectedFile: nil, diff: nil, isLoading: true)
+        Task {
+            do {
+                let files = try await repo.loadStashFiles(ref: stash.ref)
+                var state = StashPreviewState(stash: stash, files: files, selectedFile: files.first, diff: nil, isLoading: false)
+                if let first = files.first {
+                    state.diff = try? await repo.loadStashFileDiff(ref: stash.ref, file: first, ignoreWhitespace: ignoreWhitespace)
+                }
+                self.stashPreview = state
+            } catch {
+                self.stashPreview = nil
+                showToast("加载贮藏详情失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func selectStashPreviewFile(_ file: CommitFileChange) {
+        guard let repo = repository, var current = stashPreview else { return }
+        current.selectedFile = file
+        stashPreview = current
+        let ref = current.stash.ref
+        let ignoreWS = ignoreWhitespace
+        Task {
+            let diff = try? await repo.loadStashFileDiff(ref: ref, file: file, ignoreWhitespace: ignoreWS)
+            if var latest = self.stashPreview, latest.stash.ref == ref, latest.selectedFile?.id == file.id {
+                latest.diff = diff
+                self.stashPreview = latest
             }
         }
     }
@@ -828,6 +1166,28 @@ final class AppState: ObservableObject {
                 try await repo.checkoutCommit(hash: commit.hash)
                 refreshAll(includeCommits: true, silent: true)
                 showToast("已检出提交 \(commit.shortHash)")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func requestReset(to commit: CommitSummary, mode: ResetMode) {
+        if mode == .hard {
+            pendingHardResetCommit = commit
+        } else {
+            executeReset(to: commit, mode: mode)
+        }
+    }
+
+    func executeReset(to commit: CommitSummary, mode: ResetMode) {
+        guard let repo = repository else { return }
+        pendingHardResetCommit = nil
+        Task {
+            do {
+                try await repo.reset(to: commit.hash, mode: mode)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已\(mode.label)到 \(commit.shortHash)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }

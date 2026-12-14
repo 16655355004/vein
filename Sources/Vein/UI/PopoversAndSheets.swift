@@ -13,19 +13,35 @@ struct RepoSwitcherPopover: View {
                     .tracking(0.5)
                     .foregroundColor(VeinTheme.textMuted)
                 Spacer()
-                Button {
-                    appState.isRepoPopoverOpen = false
-                    appState.openRepositoryDialog()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("打开…")
-                            .font(.system(size: 11, weight: .medium))
+                HStack(spacing: 10) {
+                    Button {
+                        appState.isRepoPopoverOpen = false
+                        appState.isCloneSheetOpen = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("克隆…")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundColor(VeinTheme.textSecondary)
                     }
-                    .foregroundColor(VeinTheme.accent)
+                    .buttonStyle(.plain)
+
+                    Button {
+                        appState.isRepoPopoverOpen = false
+                        appState.openRepositoryDialog()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("打开…")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundColor(VeinTheme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -131,12 +147,21 @@ struct BranchAndStashPopover: View {
     enum SectionTab: String, CaseIterable {
         case branches = "分支"
         case stashes = "贮藏"
+        case tags = "标签"
     }
 
     private var filteredBranches: [BranchInfo] {
         let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return appState.branches }
         return appState.branches.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private var filteredTags: [TagInfo] {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return appState.tags }
+        return appState.tags.filter {
+            $0.name.lowercased().contains(q) || $0.message.lowercased().contains(q)
+        }
     }
 
     var body: some View {
@@ -156,6 +181,10 @@ struct BranchAndStashPopover: View {
                                     Text("\(appState.stashes.count)")
                                         .font(.system(size: 9.8, weight: .semibold).monospacedDigit())
                                         .foregroundColor(VeinTheme.accent)
+                                } else if tab == .tags && !appState.tags.isEmpty {
+                                    Text("\(appState.tags.count)")
+                                        .font(.system(size: 9.8, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(VeinTheme.modText)
                                 }
                             }
                             .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
@@ -188,7 +217,7 @@ struct BranchAndStashPopover: View {
                         .foregroundColor(VeinTheme.accent)
                     }
                     .buttonStyle(.plain)
-                } else {
+                } else if section == .stashes {
                     Button {
                         appState.isBranchPopoverOpen = false
                         appState.stashChanges()
@@ -203,16 +232,30 @@ struct BranchAndStashPopover: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!appState.status.hasChanges)
+                } else if let headCommit = appState.commits.first {
+                    Button {
+                        appState.isBranchPopoverOpen = false
+                        appState.openNewTagSheet(for: headCommit)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "tag")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("打标")
+                                .font(.system(size: 11.2, weight: .medium))
+                        }
+                        .foregroundColor(VeinTheme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(10)
 
-            if section == .branches {
+            if section == .branches || section == .tags {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundColor(VeinTheme.textMuted)
-                    TextField("搜索分支…", text: $filter)
+                    TextField(section == .branches ? "搜索分支…" : "搜索标签…", text: $filter)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundColor(VeinTheme.textPrimary)
@@ -241,7 +284,7 @@ struct BranchAndStashPopover: View {
                     .padding(6)
                 }
                 .frame(maxHeight: 280)
-            } else {
+            } else if section == .stashes {
                 if appState.stashes.isEmpty {
                     VStack(spacing: 6) {
                         Text("暂无贮藏")
@@ -268,19 +311,80 @@ struct BranchAndStashPopover: View {
                                             .foregroundColor(VeinTheme.textMuted)
                                     }
                                     Spacer()
+                                    Button("预览") { appState.openStashPreview(stash) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.6, weight: .medium))
+                                        .foregroundColor(VeinTheme.textSecondary)
+                                    Button("应用") { appState.applyStash(stash) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.6, weight: .medium))
+                                        .foregroundColor(VeinTheme.textSecondary)
                                     Button("弹出") { appState.popStash(stash) }
                                         .buttonStyle(.plain)
-                                        .font(.system(size: 10.8, weight: .medium))
+                                        .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.accent)
                                     Button("删除") { appState.dropStash(stash) }
                                         .buttonStyle(.plain)
-                                        .font(.system(size: 10.8, weight: .medium))
+                                        .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.delText)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(VeinTheme.elevated.opacity(0.6))
                                 .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .contentShape(Rectangle())
+                                .onTapGesture { appState.openStashPreview(stash) }
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .frame(maxHeight: 260)
+                }
+            } else {
+                if filteredTags.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(appState.tags.isEmpty ? "暂无标签" : "未找到匹配的标签")
+                            .font(.system(size: 12.2, weight: .medium))
+                            .foregroundColor(VeinTheme.textSecondary)
+                        Text("在「历史」页右键任意提交可快速创建标签")
+                            .font(.system(size: 11))
+                            .foregroundColor(VeinTheme.textMuted)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(filteredTags) { tag in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "tag.fill")
+                                        .font(.system(size: 9.5))
+                                        .foregroundColor(VeinTheme.modText)
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(tag.name)
+                                            .font(.system(size: 11.8, weight: .semibold, design: .monospaced))
+                                            .foregroundColor(VeinTheme.textPrimary)
+                                            .lineLimit(1)
+                                        Text("\(tag.commitHash)\(tag.relativeDate.isEmpty ? "" : " · \(tag.relativeDate)")")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundColor(VeinTheme.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("推送") { appState.pushTag(tag) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.6, weight: .medium))
+                                        .foregroundColor(VeinTheme.accent)
+                                    Button("删除") { appState.deleteTag(tag) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10.6, weight: .medium))
+                                        .foregroundColor(VeinTheme.delText)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6.5)
+                                .background(VeinTheme.elevated.opacity(0.6))
+                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .help(tag.message.isEmpty ? tag.name : tag.message)
                             }
                         }
                         .padding(6)
@@ -289,7 +393,7 @@ struct BranchAndStashPopover: View {
                 }
             }
         }
-        .frame(width: 320)
+        .frame(width: 345)
         .background(VeinTheme.sidebar)
     }
 }
@@ -327,6 +431,17 @@ private struct BranchRowItem: View {
                     .background(VeinTheme.elevated)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
 
+                    Button("变基") {
+                        appState.rebaseBranch(branch)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.2, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(VeinTheme.elevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
                     if !branch.isRemote {
                         Button {
                             appState.deleteBranch(branch)
@@ -354,6 +469,22 @@ private struct BranchRowItem: View {
         .onTapGesture {
             if !branch.isCurrent {
                 appState.checkoutBranch(branch)
+            }
+        }
+        .contextMenu {
+            if !branch.isCurrent {
+                Button("切换到 \(branch.name)") { appState.checkoutBranch(branch) }
+                Button("合并到当前分支") { appState.mergeBranch(branch) }
+                Button("将当前分支变基到 \(branch.name)") { appState.rebaseBranch(branch) }
+                Divider()
+            }
+            Button("复制分支名") {
+                appState.copyToClipboard(branch.name, label: "已复制分支名")
+            }
+            if !branch.isCurrent && !branch.isRemote {
+                Divider()
+                Button("删除分支") { appState.deleteBranch(branch, force: false) }
+                Button("强制删除分支 (-D)", role: .destructive) { appState.deleteBranch(branch, force: true) }
             }
         }
     }
@@ -514,11 +645,12 @@ struct AISettingsSheet: View {
                 Spacer()
                 Button("取消") {
                     appState.generateAIAfterSettingsSave = false
+                    appState.reviewAIAfterSettingsSave = false
                     appState.isAISettingsSheetOpen = false
                 }
                 .keyboardShortcut(.escape, modifiers: [])
 
-                Button(appState.generateAIAfterSettingsSave ? "保存并生成" : "保存") {
+                Button(appState.generateAIAfterSettingsSave ? "保存并生成" : (appState.reviewAIAfterSettingsSave ? "保存并审查" : "保存")) {
                     saveAndClose()
                 }
                 .keyboardShortcut(.return, modifiers: [])
@@ -558,13 +690,518 @@ struct AISettingsSheet: View {
     private func saveAndClose() {
         guard canSave else { return }
         let shouldGenerate = appState.generateAIAfterSettingsSave
+        let shouldReview = appState.reviewAIAfterSettingsSave
         appState.generateAIAfterSettingsSave = false
+        appState.reviewAIAfterSettingsSave = false
         aiCommit.saveConfig(baseURL: baseURL, model: model, apiKey: apiKey)
         appState.isAISettingsSheetOpen = false
         if shouldGenerate && aiCommit.config.isConfigured {
             appState.generateAICommitMessage()
+        } else if shouldReview && aiCommit.config.isConfigured {
+            appState.reviewChangesWithAI()
         } else {
             appState.showToast("已保存 AI 接口配置")
         }
+    }
+}
+
+// MARK: - 克隆远程仓库弹窗
+
+struct CloneRepositorySheet: View {
+    @EnvironmentObject var appState: AppState
+    @State private var remoteURL = ""
+    @State private var parentFolder = NSHomeDirectory()
+    @State private var folderName = ""
+    @State private var userEditedFolderName = false
+    @FocusState private var isFocused: Bool
+
+    private var canClone: Bool {
+        !remoteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !appState.isCloning
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down.to.line.compact")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(VeinTheme.accent)
+                Text("克隆远程仓库")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(VeinTheme.textPrimary)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("仓库地址（HTTPS 或 SSH）")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                TextField("https://github.com/user/repo.git", text: $remoteURL)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.2, design: .monospaced))
+                    .foregroundColor(VeinTheme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(VeinTheme.canvas)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+                    .focused($isFocused)
+                    .onChange(of: remoteURL) { _, newValue in
+                        if !userEditedFolderName {
+                            folderName = GitRepository.suggestedRepoName(from: newValue)
+                        }
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("保存位置")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                HStack(spacing: 8) {
+                    Text(parentFolder.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.system(size: 11.8, design: .monospaced))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7.5)
+                        .background(VeinTheme.canvas)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+
+                    Button("选择…") {
+                        pickParentFolder()
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("目录名称")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                TextField("repo-name", text: $folderName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.2, design: .monospaced))
+                    .foregroundColor(VeinTheme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background(VeinTheme.canvas)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+                    .onChange(of: folderName) { _, newVal in
+                        let suggested = GitRepository.suggestedRepoName(from: remoteURL)
+                        userEditedFolderName = !newVal.isEmpty && newVal != suggested
+                    }
+                    .onSubmit { startClone() }
+            }
+
+            HStack {
+                if appState.isCloning {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在克隆仓库…")
+                            .font(.system(size: 11.2))
+                            .foregroundColor(VeinTheme.textSecondary)
+                    }
+                }
+                Spacer()
+                Button("取消") {
+                    appState.isCloneSheetOpen = false
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(appState.isCloning)
+
+                Button("克隆并打开") {
+                    startClone()
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(!canClone)
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(VeinTheme.sidebar)
+        .onAppear {
+            if let current = appState.currentRepo {
+                parentFolder = current.url.deletingLastPathComponent().path
+            }
+            isFocused = true
+        }
+    }
+
+    private func pickParentFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "选择目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            parentFolder = url.path
+        }
+    }
+
+    private func startClone() {
+        guard canClone else { return }
+        let dest = URL(fileURLWithPath: parentFolder)
+            .appendingPathComponent(folderName.trimmingCharacters(in: .whitespacesAndNewlines))
+        appState.cloneRepository(remoteURL: remoteURL, destinationURL: dest)
+    }
+}
+
+// MARK: - 新建标签弹窗
+
+struct NewTagSheet: View {
+    @EnvironmentObject var appState: AppState
+    @State private var tagName = ""
+    @State private var message = ""
+    @State private var pushToOrigin = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建标签")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(VeinTheme.textPrimary)
+
+            if let commit = appState.tagTargetCommit {
+                Text("目标提交：\(commit.shortHash) · \(commit.subject)")
+                    .font(.system(size: 11.2))
+                    .foregroundColor(VeinTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
+            TextField("例如 v1.2.0", text: $tagName)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundColor(VeinTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(VeinTheme.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+                .focused($isFocused)
+                .onSubmit { submit() }
+
+            TextField("附注说明（可选，留空则创建轻量标签）", text: $message)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundColor(VeinTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7.5)
+                .background(VeinTheme.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+
+            Toggle("创建后立即推送到 origin", isOn: $pushToOrigin)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.system(size: 11.5))
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    appState.isNewTagSheetOpen = false
+                    appState.tagTargetCommit = nil
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+
+                Button("创建标签") {
+                    submit()
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(tagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
+        .background(VeinTheme.sidebar)
+        .onAppear { isFocused = true }
+    }
+
+    private func submit() {
+        let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        appState.createTag(name: trimmed, message: message, pushToOrigin: pushToOrigin)
+    }
+}
+
+// MARK: - Stash 改动预览弹窗
+
+struct StashPreviewSheet: View {
+    @EnvironmentObject var appState: AppState
+    @State private var dummySelection: Set<Int> = []
+
+    var body: some View {
+        if let preview = appState.stashPreview {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(preview.stash.message)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(VeinTheme.textPrimary)
+                            .lineLimit(1)
+                        Text("\(preview.stash.ref) · \(preview.stash.relativeDate) · \(preview.files.count) 个文件")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(VeinTheme.textMuted)
+                    }
+
+                    Spacer()
+
+                    Button("应用") {
+                        appState.applyStash(preview.stash)
+                        appState.stashPreview = nil
+                    }
+                    Button("弹出") {
+                        appState.popStash(preview.stash)
+                        appState.stashPreview = nil
+                    }
+                    Button("关闭") {
+                        appState.stashPreview = nil
+                    }
+                    .keyboardShortcut(.escape, modifiers: [])
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(VeinTheme.sidebar)
+
+                Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+                if preview.isLoading {
+                    VStack {
+                        Spacer()
+                        ProgressView("正在加载贮藏内容…")
+                            .controlSize(.small)
+                        Spacer()
+                    }
+                } else if preview.files.isEmpty {
+                    DiffPlaceholderView(icon: "tray", title: "此贮藏没有文件改动", subtitle: preview.stash.ref)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(preview.files) { file in
+                                let active = preview.selectedFile?.id == file.id
+                                Button {
+                                    appState.selectStashPreviewFile(file)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(file.kind.label)
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(VeinTheme.statusColor(for: file.kind))
+                                        Text(file.fileName)
+                                            .font(.system(size: 11.4, weight: active ? .semibold : .regular))
+                                            .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(active ? VeinTheme.selectedRow : VeinTheme.elevated)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(active ? VeinTheme.accent.opacity(0.45) : VeinTheme.hairline, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
+                    .background(VeinTheme.sidebar.opacity(0.55))
+
+                    Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+                    if let diff = preview.diff, !diff.hunks.isEmpty {
+                        NativeDiffView(
+                            diff: diff,
+                            mode: appState.diffDisplayMode,
+                            isInteractive: false,
+                            selectedLineIDs: $dummySelection
+                        )
+                    } else {
+                        DiffPlaceholderView(icon: "doc.plaintext", title: "无可预览的文本差异", subtitle: preview.selectedFile?.path ?? "")
+                    }
+                }
+            }
+            .frame(minWidth: 740, minHeight: 500)
+            .background(VeinTheme.canvas)
+        }
+    }
+}
+
+// MARK: - AI 提交前代码审查结果弹窗
+
+struct AIReviewSheet: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var aiCommit: AICommitService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 14))
+                    .foregroundColor(VeinTheme.accent)
+                Text("AI 提交前代码审查")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(VeinTheme.textPrimary)
+                Text(aiCommit.config.model)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(VeinTheme.textMuted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(VeinTheme.elevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5))
+
+                Spacer()
+
+                if !aiCommit.isReviewing && !appState.aiReviewResult.isEmpty {
+                    Button("复制报告") {
+                        appState.copyToClipboard(appState.aiReviewResult, label: "已复制审查报告")
+                    }
+                    .font(.system(size: 11.2))
+                }
+
+                Button("关闭") {
+                    if aiCommit.isReviewing {
+                        aiCommit.cancelReview()
+                    }
+                    appState.isAIReviewSheetOpen = false
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(VeinTheme.sidebar)
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+            if aiCommit.isReviewing {
+                VStack(spacing: 12) {
+                    Spacer()
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("正在分析当前变更中的潜在风险与边界条件…")
+                        .font(.system(size: 12.2))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = appState.aiReviewError {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundColor(VeinTheme.delText)
+                    Text(error)
+                        .font(.system(size: 12.2))
+                        .foregroundColor(VeinTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    HStack(spacing: 8) {
+                        Button("重试") { appState.reviewChangesWithAI() }
+                        Button("AI 设置…") {
+                            appState.isAIReviewSheetOpen = false
+                            appState.openAISettings(autoReviewOnSave: true)
+                        }
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    Text(appState.aiReviewResult)
+                        .font(.system(size: 12.8))
+                        .lineSpacing(5)
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+            }
+        }
+        .frame(width: 540, height: 400)
+        .background(VeinTheme.canvas)
+    }
+}
+
+// MARK: - 新版本更新日志预览弹窗
+
+struct UpdateReleaseNotesSheet: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var updater: AppUpdaterService
+
+    private var activeRelease: AppReleaseInfo? {
+        updater.readyRelease ?? updater.availableRelease
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(VeinTheme.addText)
+                Text(activeRelease.map { "Vein v\($0.version) 更新说明" } ?? "更新说明")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(VeinTheme.textPrimary)
+                Spacer()
+                Text("当前 v\(updater.currentVersion)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(VeinTheme.textMuted)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(VeinTheme.sidebar)
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+            ScrollView {
+                Text(activeRelease?.releaseNotes.isEmpty == false ? activeRelease!.releaseNotes : "暂无详细更新日志。")
+                    .font(.system(size: 12.4))
+                    .lineSpacing(4)
+                    .foregroundColor(VeinTheme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+            HStack {
+                if let release = activeRelease {
+                    Button("在 GitHub 查看") {
+                        NSWorkspace.shared.open(release.htmlURL)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(VeinTheme.textSecondary)
+                }
+
+                Spacer()
+
+                Button("稍后") {
+                    appState.isUpdateNotesSheetOpen = false
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+
+                if updater.readyRelease != nil {
+                    Button("立即重启更新") {
+                        appState.isUpdateNotesSheetOpen = false
+                        updater.applyStagedUpdateAndRestart()
+                    }
+                    .keyboardShortcut(.return, modifiers: [])
+                } else if let release = updater.availableRelease {
+                    Button("下载更新") {
+                        appState.isUpdateNotesSheetOpen = false
+                        updater.downloadAndStage(release, silent: false)
+                    }
+                    .keyboardShortcut(.return, modifiers: [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(VeinTheme.sidebar)
+        }
+        .frame(width: 480, height: 360)
+        .background(VeinTheme.canvas)
     }
 }

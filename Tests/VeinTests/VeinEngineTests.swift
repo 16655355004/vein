@@ -188,4 +188,102 @@ final class VeinEngineTests: XCTestCase {
         XCTAssertTrue(ctx.contains("+b"))
         XCTAssertFalse(ctx.contains("\"x\":1"))
     }
+
+    func testConflictParserAndResolution() {
+        let sample = """
+        let header = 1
+        <<<<<<< HEAD
+        let value = "ours"
+        =======
+        let value = "theirs"
+        >>>>>>> feature/x
+        let mid = 2
+        <<<<<<< HEAD
+        a()
+        ||||||| base
+        old()
+        =======
+        b()
+        >>>>>>> feature/x
+        let footer = 3
+        """
+
+        let doc = ConflictParser.parse(content: sample, path: "Demo.swift")
+        XCTAssertEqual(doc.conflicts.count, 2)
+        XCTAssertEqual(doc.conflicts[0].oursLabel, "HEAD")
+        XCTAssertEqual(doc.conflicts[0].theirsLabel, "feature/x")
+        XCTAssertEqual(doc.conflicts[0].oursLines, ["let value = \"ours\""])
+        XCTAssertEqual(doc.conflicts[0].theirsLines, ["let value = \"theirs\""])
+        XCTAssertEqual(doc.conflicts[1].baseLines, ["old()"])
+
+        // 仅解决第 0 块，第 1 块应保留冲突标记
+        let partial = ConflictParser.resolve(document: doc, blockID: 0, choice: .theirs)
+        let docAfterFirst = ConflictParser.parse(content: partial, path: "Demo.swift")
+        XCTAssertEqual(docAfterFirst.conflicts.count, 1)
+        XCTAssertTrue(partial.contains("let value = \"theirs\""))
+        XCTAssertFalse(partial.contains("let value = \"ours\""))
+
+        // 全部保留双方
+        let bothResolved = ConflictParser.resolveAll(document: doc, choice: .both)
+        let docFinal = ConflictParser.parse(content: bothResolved, path: "Demo.swift")
+        XCTAssertFalse(docFinal.hasConflicts)
+        XCTAssertTrue(bothResolved.contains("a()\nb()"))
+    }
+
+    func testTagsResetGitignoreAndMultiScopeSearch() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vein-v12-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try await GitRepository.initRepository(at: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.name", "Alice"], in: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.email", "alice@vein.app"], in: tmpDir)
+
+        let repo = GitRepository(rootURL: tmpDir)
+        try "line1\n".write(to: tmpDir.appendingPathComponent("alpha.txt"), atomically: true, encoding: .utf8)
+        try await repo.stageAll()
+        try await repo.commit(message: "feat: first file", amend: false)
+
+        try "line2\n".write(to: tmpDir.appendingPathComponent("beta.txt"), atomically: true, encoding: .utf8)
+        try await repo.stageAll()
+        try await repo.commit(message: "fix: second file", amend: false)
+
+        // Tag CRUD
+        let allCommits = try await repo.loadCommits(limit: 10)
+        XCTAssertEqual(allCommits.count, 2)
+        try await repo.createTag(name: "v0.1.0", target: allCommits[0].hash, message: "First release", pushToOrigin: false)
+        let tags = try await repo.loadTags()
+        XCTAssertEqual(tags.count, 1)
+        XCTAssertEqual(tags[0].name, "v0.1.0")
+        XCTAssertTrue(tags[0].isAnnotated)
+        try await repo.deleteTag(name: "v0.1.0")
+        let tagsAfterDelete = try await repo.loadTags()
+        XCTAssertTrue(tagsAfterDelete.isEmpty)
+
+        // Multi-scope commit search
+        let byPath = try await repo.loadCommits(limit: 10, search: "alpha.txt", scope: .path)
+        XCTAssertEqual(byPath.count, 1)
+        let byAuthor = try await repo.loadCommits(limit: 10, search: "alice", scope: .author)
+        XCTAssertEqual(byAuthor.count, 2)
+        let byHash = try await repo.loadCommits(limit: 10, search: allCommits[1].shortHash, scope: .hash)
+        XCTAssertEqual(byHash.count, 1)
+
+        // Reset --soft keeps second commit changes staged
+        try await repo.reset(to: allCommits[1].hash, mode: .soft)
+        let commitsAfterReset = try await repo.loadCommits(limit: 10)
+        XCTAssertEqual(commitsAfterReset.count, 1)
+        let statusAfterReset = try await repo.loadStatus()
+        XCTAssertTrue(statusAfterReset.staged.contains(where: { $0.path == "beta.txt" }))
+
+        // .gitignore append + deduplication
+        try await repo.addToGitignore(pattern: "secret.env")
+        try await repo.addToGitignore(pattern: "secret.env")
+        let gitignoreContent = try String(contentsOf: tmpDir.appendingPathComponent(".gitignore"), encoding: .utf8)
+        XCTAssertEqual(gitignoreContent, "secret.env\n")
+
+        // Clone URL repo name inference
+        XCTAssertEqual(GitRepository.suggestedRepoName(from: "https://github.com/16655355004/vein.git"), "vein")
+        XCTAssertEqual(GitRepository.suggestedRepoName(from: "git@github.com:16655355004/Vein.git"), "Vein")
+        XCTAssertEqual(GitRepository.suggestedRepoName(from: "https://github.com/org/my-repo/"), "my-repo")
+    }
 }
