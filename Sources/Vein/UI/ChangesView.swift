@@ -300,14 +300,18 @@ private struct CleanWorkingTreeState: View {
     }
 }
 
-// MARK: - Minimalist Commit Composer
+// MARK: - Compact Unified Commit Composer (All controls tucked cleanly inside input card)
 
 private struct CommitComposerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var aiCommit: AICommitService
+
+    @State private var isExpanded = false
     @State private var isAIHovered = false
     @State private var isReviewHovered = false
-    @State private var isSettingsHovered = false
+    @State private var isAmendHovered = false
+    @State private var isPushHovered = false
+    @State private var isExpandHovered = false
 
     private var canCommit: Bool {
         let hasMessage = !appState.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -316,24 +320,23 @@ private struct CommitComposerView: View {
 
     private var commitButtonTitle: String {
         switch (appState.isAmend, appState.autoPushAfterCommit) {
-        case (true, true): return "修订并推送"
-        case (true, false): return "修订提交"
-        case (false, true): return "提交并推送"
+        case (true, true): return "修订↑"
+        case (true, false): return "修订"
+        case (false, true): return "提交↑"
         case (false, false): return "提交"
         }
     }
 
-    private var composerHeight: CGFloat {
-        let newlineCount = appState.commitMessage.filter { $0 == "\n" }.count
-        let estimatedLines = max(3, newlineCount + 2)
-        return min(max(CGFloat(estimatedLines) * 18 + 16, 72), 196)
+    private var editorHeight: CGFloat {
+        isExpanded ? 148 : 66
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 0) {
+            // 文本输入区：独立垂直留白，滚动绝不贴边裁切，且无悬浮图标遮挡文字
             ZStack(alignment: .topLeading) {
                 if appState.commitMessage.isEmpty {
-                    Text(appState.isAmend ? "修订上一次提交说明…" : "输入提交说明…")
+                    Text(appState.isAmend ? "修订上一次提交说明…" : "输入提交说明… (⌘↩)")
                         .font(.system(size: CommitTextView.fontSize))
                         .foregroundColor(VeinTheme.textMuted)
                         .padding(.leading, CommitTextView.insetX)
@@ -341,108 +344,81 @@ private struct CommitComposerView: View {
                         .allowsHitTesting(false)
                 }
 
-                CommitTextView(text: $appState.commitMessage)
-                    .padding(.trailing, 26)
-                    .frame(height: composerHeight)
+                CommitTextView(
+                    text: $appState.commitMessage,
+                    isStreaming: aiCommit.isGenerating
+                )
+            }
+            .frame(height: editorHeight)
+            .padding(.vertical, 6)
 
-                // 输入框右上角极简 AI 生成按钮（右键可切换详略模式与语言）
-                VStack {
-                    HStack {
-                        Spacer()
+            Rectangle()
+                .fill(VeinTheme.hairline.opacity(0.7))
+                .frame(height: 1)
+                .padding(.horizontal, 6)
+
+            // 输入框内底栏：所有快捷开关与提交按钮集成在一行极简工具条中
+            HStack(spacing: 3) {
+                // AI 生成（右键切换详略/语言/打开设置）
+                Button {
+                    appState.generateAICommitMessage()
+                } label: {
+                    Group {
+                        if aiCommit.isGenerating {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(
+                                    isAIHovered || aiCommit.config.isConfigured
+                                        ? VeinTheme.accent
+                                        : VeinTheme.textMuted
+                                )
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .background(isAIHovered ? VeinTheme.elevated : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isAIHovered = $0 }
+                .disabled(!appState.status.hasChanges && !aiCommit.isGenerating)
+                .help(aiCommit.isGenerating ? "点击取消 AI 生成" : "AI 生成提交说明（\(aiCommit.config.detailLevel.label)·\(aiCommit.config.language.label)，⌥⌘G，右键切换风格或设置）")
+                .contextMenu {
+                    ForEach(AICommitDetailLevel.allCases) { level in
                         Button {
+                            aiCommit.setDetailLevel(level)
                             appState.generateAICommitMessage()
                         } label: {
-                            Group {
-                                if aiCommit.isGenerating {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(
-                                            isAIHovered || aiCommit.config.isConfigured
-                                                ? VeinTheme.accent
-                                                : VeinTheme.textMuted
-                                        )
-                                }
-                            }
-                            .frame(width: 22, height: 22)
-                            .background(isAIHovered ? VeinTheme.elevated : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { isAIHovered = $0 }
-                        .disabled(!appState.status.hasChanges && !aiCommit.isGenerating)
-                        .help(aiCommit.isGenerating ? "点击取消 AI 生成" : "AI 生成提交说明（\(aiCommit.config.detailLevel.label)·\(aiCommit.config.language.label)，⌥⌘G，右键切换风格）")
-                        .contextMenu {
-                            ForEach(AICommitDetailLevel.allCases) { level in
-                                Button {
-                                    aiCommit.setDetailLevel(level)
-                                    appState.generateAICommitMessage()
-                                } label: {
-                                    if aiCommit.config.detailLevel == level {
-                                        Label("以「\(level.label)」模式生成", systemImage: "checkmark")
-                                    } else {
-                                        Text("以「\(level.label)」模式生成")
-                                    }
-                                }
-                            }
-                            Divider()
-                            ForEach(AICommitLanguage.allCases) { lang in
-                                Button {
-                                    aiCommit.setLanguage(lang)
-                                    appState.generateAICommitMessage()
-                                } label: {
-                                    if aiCommit.config.language == lang {
-                                        Label("语言：\(lang.label)", systemImage: "checkmark")
-                                    } else {
-                                        Text("语言：\(lang.label)")
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button("AI 接口与规则设置…") {
-                                appState.openAISettings(autoGenerateOnSave: false)
+                            if aiCommit.config.detailLevel == level {
+                                Label("以「\(level.label)」模式生成", systemImage: "checkmark")
+                            } else {
+                                Text("以「\(level.label)」模式生成")
                             }
                         }
-                        .padding(5)
                     }
-                    Spacer()
+                    Divider()
+                    ForEach(AICommitLanguage.allCases) { lang in
+                        Button {
+                            aiCommit.setLanguage(lang)
+                            appState.generateAICommitMessage()
+                        } label: {
+                            if aiCommit.config.language == lang {
+                                Label("语言：\(lang.label)", systemImage: "checkmark")
+                            } else {
+                                Text("语言：\(lang.label)")
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("AI 接口与风格设置…") {
+                        appState.openAISettings(autoGenerateOnSave: false)
+                    }
                 }
-            }
-            .background(VeinTheme.canvas)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(VeinTheme.hairline, lineWidth: 1)
-            )
 
-            // 第一行：轻量开关 + AI 配置入口
-            HStack(spacing: 10) {
-                Toggle(isOn: Binding(
-                    get: { appState.isAmend },
-                    set: { appState.toggleAmend($0) }
-                )) {
-                    Text("修订")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(VeinTheme.textSecondary)
-                }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .help("修订上一次提交（Amend）")
-
-                Toggle(isOn: $appState.autoPushAfterCommit) {
-                    Text("提交后推送")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(appState.autoPushAfterCommit ? VeinTheme.textPrimary : VeinTheme.textSecondary)
-                }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .help("提交成功后自动推送当前分支到远程")
-
-                Spacer(minLength: 4)
-
+                // AI 审查
                 Button {
                     appState.reviewChangesWithAI()
                 } label: {
@@ -450,14 +426,14 @@ private struct CommitComposerView: View {
                         if aiCommit.isReviewing {
                             ProgressView()
                                 .controlSize(.mini)
-                                .scaleEffect(0.72)
+                                .scaleEffect(0.7)
                         } else {
                             Image(systemName: "checkmark.shield")
-                                .font(.system(size: 10.8, weight: .medium))
+                                .font(.system(size: 10.5, weight: .medium))
                                 .foregroundColor(isReviewHovered ? VeinTheme.accent : VeinTheme.textMuted)
                         }
                     }
-                    .frame(width: 20, height: 20)
+                    .frame(width: 21, height: 22)
                     .background(isReviewHovered ? VeinTheme.elevated : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
@@ -466,71 +442,114 @@ private struct CommitComposerView: View {
                 .disabled(!appState.status.hasChanges && !aiCommit.isReviewing)
                 .help("AI 提交前代码审查 (⇧⌥⌘R)")
 
+                // 修订上次提交开关
                 Button {
-                    appState.openAISettings(autoGenerateOnSave: false)
+                    appState.toggleAmend(!appState.isAmend)
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(isSettingsHovered ? VeinTheme.textPrimary : VeinTheme.textMuted)
-                        .frame(width: 20, height: 20)
-                        .background(isSettingsHovered ? VeinTheme.elevated : Color.clear)
+                    Text("修订")
+                        .font(.system(size: 10, weight: appState.isAmend ? .semibold : .medium))
+                        .foregroundColor(appState.isAmend ? VeinTheme.accent : (isAmendHovered ? VeinTheme.textPrimary : VeinTheme.textMuted))
+                        .padding(.horizontal, 5.5)
+                        .frame(height: 20)
+                        .background(appState.isAmend ? VeinTheme.accent.opacity(0.15) : (isAmendHovered ? VeinTheme.elevated : Color.clear))
+                        .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isAmendHovered = $0 }
+                .help(appState.isAmend ? "已开启：修订上一次提交 (Amend)" : "修订上一次提交 (Amend)")
+
+                // 提交后自动推送开关
+                Button {
+                    appState.autoPushAfterCommit.toggle()
+                } label: {
+                    Image(systemName: appState.autoPushAfterCommit ? "arrow.up.circle.fill" : "arrow.up.circle")
+                        .font(.system(size: 10.8, weight: .medium))
+                        .foregroundColor(appState.autoPushAfterCommit ? VeinTheme.accent : (isPushHovered ? VeinTheme.textPrimary : VeinTheme.textMuted))
+                        .frame(width: 21, height: 22)
+                        .background(appState.autoPushAfterCommit ? VeinTheme.accent.opacity(0.14) : (isPushHovered ? VeinTheme.elevated : Color.clear))
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .onHover { isSettingsHovered = $0 }
-                .help("配置 AI 接口")
-            }
+                .onHover { isPushHovered = $0 }
+                .help(appState.autoPushAfterCommit ? "已开启：提交后自动推送到远程" : "点击开启：提交后自动推送到远程")
 
-            // 第二行：操作按钮
-            HStack(spacing: 8) {
+                // 展开 / 收起输入框高度
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 9.2, weight: .medium))
+                        .foregroundColor(isExpandHovered ? VeinTheme.textPrimary : VeinTheme.textMuted)
+                        .frame(width: 20, height: 22)
+                        .background(isExpandHovered ? VeinTheme.elevated : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isExpandHovered = $0 }
+                .help(isExpanded ? "收起输入框" : "展开输入框查看完整提交说明")
+
+                Spacer(minLength: 2)
+
+                // 无已暂存文件时，提供极简一键暂存按钮
                 if appState.status.staged.isEmpty && !appState.status.unstaged.isEmpty && !appState.isAmend {
                     Button {
                         appState.stageAll()
                     } label: {
-                        Text("暂存全部")
-                            .font(.system(size: 11.2, weight: .medium))
+                        Text("+暂存")
+                            .font(.system(size: 10.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 6.5)
+                            .frame(height: 22)
                             .background(VeinTheme.elevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .stroke(VeinTheme.hairline, lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
+                    .help("暂存全部改动 (⇧⌘A)")
                 }
 
-                Spacer()
-
+                // 主提交按钮（内置于输入框右下角）
                 Button {
                     appState.performCommit()
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text(commitButtonTitle)
-                            .font(.system(size: 11.8, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         if !appState.status.staged.isEmpty && !appState.isAmend {
                             Text("\(appState.status.staged.count)")
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.white.opacity(0.18))
+                                .font(.system(size: 9.6, weight: .semibold).monospacedDigit())
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 0.5)
+                                .background(Color.white.opacity(0.2))
                                 .clipShape(Capsule())
                         }
                     }
                     .foregroundColor(canCommit ? .white : VeinTheme.textMuted)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
                     .background(canCommit ? VeinTheme.accent : VeinTheme.elevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(!canCommit)
                 .keyboardShortcut(.return, modifiers: [.command])
+                .help(appState.autoPushAfterCommit ? "提交并推送 (⌘↩)" : "提交 (⌘↩)")
             }
+            .padding(.horizontal, 6)
+            .frame(height: 30)
         }
-        .padding(12)
+        .background(VeinTheme.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .stroke(VeinTheme.hairline, lineWidth: 1)
+        )
+        .padding(8)
         .background(VeinTheme.sidebar)
     }
 }
