@@ -34,15 +34,17 @@ struct CommitTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
 
+        let fontScale = context.environment.veinFontScale
+        let scaledFont = NSFont.systemFont(ofSize: Self.fontSize * fontScale)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2.0
+        paragraph.lineSpacing = 2.0 * fontScale
         textView.defaultParagraphStyle = paragraph
         textView.typingAttributes = [
-            .font: NSFont.systemFont(ofSize: Self.fontSize),
+            .font: scaledFont,
             .foregroundColor: VeinTheme.nsTextPrimary,
             .paragraphStyle: paragraph
         ]
-        textView.font = NSFont.systemFont(ofSize: Self.fontSize)
+        textView.font = scaledFont
         textView.textColor = VeinTheme.nsTextPrimary
         textView.insertionPointColor = VeinTheme.nsAccent
         textView.textContainerInset = NSSize(width: Self.insetX, height: Self.insetY)
@@ -59,26 +61,38 @@ struct CommitTextView: NSViewRepresentable {
         scrollView.managedTextView = textView
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
+        context.coordinator.lastFontScale = fontScale
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         let wasStreaming = context.coordinator.wasStreaming
+        let fontScale = context.environment.veinFontScale
+        let scaleChanged = abs(fontScale - context.coordinator.lastFontScale) > 0.001
         context.coordinator.parent = self
         context.coordinator.wasStreaming = isStreaming
+        context.coordinator.lastFontScale = fontScale
 
         guard let textView = context.coordinator.textView else { return }
+        let scaledFont = NSFont.systemFont(ofSize: Self.fontSize * fontScale)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2.0 * fontScale
+        textView.font = scaledFont
         textView.textColor = VeinTheme.nsTextPrimary
         textView.insertionPointColor = VeinTheme.nsAccent
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes = [
+            .font: scaledFont,
+            .foregroundColor: VeinTheme.nsTextPrimary,
+            .paragraphStyle: paragraph
+        ]
 
         if textView.string != text {
             let selected = textView.selectedRange()
             textView.string = text
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 2.0
             let fullRange = NSRange(location: 0, length: (text as NSString).length)
             textView.textStorage?.addAttributes([
-                .font: NSFont.systemFont(ofSize: Self.fontSize),
+                .font: scaledFont,
                 .foregroundColor: VeinTheme.nsTextPrimary,
                 .paragraphStyle: paragraph
             ], range: fullRange)
@@ -98,6 +112,16 @@ struct CommitTextView: NSViewRepresentable {
                 let clampedLoc = min(selected.location, fullRange.length)
                 textView.setSelectedRange(NSRange(location: clampedLoc, length: 0))
             }
+        } else if scaleChanged {
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            textView.textStorage?.addAttributes([
+                .font: scaledFont,
+                .foregroundColor: VeinTheme.nsTextPrimary,
+                .paragraphStyle: paragraph
+            ], range: fullRange)
+            if let managedScroll = scrollView as? CommitTextScrollView {
+                managedScroll.syncTextViewGeometry()
+            }
         } else if wasStreaming && !isStreaming {
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -109,6 +133,7 @@ struct CommitTextView: NSViewRepresentable {
         weak var textView: NSTextView?
         weak var scrollView: NSScrollView?
         var wasStreaming: Bool = false
+        var lastFontScale: CGFloat = 1.0
 
         init(_ parent: CommitTextView) {
             self.parent = parent

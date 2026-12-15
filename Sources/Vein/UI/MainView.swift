@@ -357,6 +357,7 @@ private struct RepoTabChip: View {
 private struct UnifiedHeaderBar: View {
     @EnvironmentObject var workspace: WorkspaceManager
     @EnvironmentObject var appState: AppState
+    @State private var isDisplayPopoverOpen = false
 
     var body: some View {
         ZStack {
@@ -530,6 +531,35 @@ private struct UnifiedHeaderBar: View {
                             .padding(.horizontal, 3)
 
                         Button {
+                            isDisplayPopoverOpen.toggle()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Aa")
+                                    .font(.system(size: 11, weight: .semibold))
+                                if workspace.fontScalePercent != 100 {
+                                    Text("\(workspace.fontScalePercent)%")
+                                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(VeinTheme.accent)
+                                }
+                            }
+                            .foregroundColor(workspace.fontScalePercent != 100 ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                            .padding(.horizontal, 7)
+                            .frame(height: 24)
+                            .background(VeinTheme.elevated.opacity(0.85))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(workspace.fontScalePercent != 100 ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("调节字体大小与外观（⌘+ / ⌘- / ⌘0）")
+                        .popover(isPresented: $isDisplayPopoverOpen, arrowEdge: .bottom) {
+                            DisplaySettingsPopover()
+                                .environmentObject(workspace)
+                        }
+
+                        Button {
                             withAnimation(.easeOut(duration: 0.14)) {
                                 appState.isCommandPaletteOpen.toggle()
                             }
@@ -599,6 +629,119 @@ private struct UnifiedHeaderBar: View {
         }
         .frame(height: 44)
         .background(VeinTheme.canvas)
+    }
+}
+
+private struct DisplaySettingsPopover: View {
+    @EnvironmentObject var workspace: WorkspaceManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("字体大小")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(VeinTheme.textPrimary)
+                Spacer()
+                Text("\(workspace.fontScalePercent)%")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(VeinTheme.accent)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    workspace.decreaseFontSize(showToast: false)
+                } label: {
+                    Text("A-")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .frame(width: 30, height: 24)
+                        .background(VeinTheme.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(workspace.fontScale <= WorkspaceManager.minFontScale + 0.001)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(workspace.fontScale) },
+                        set: { workspace.setFontScale(CGFloat($0)) }
+                    ),
+                    in: Double(WorkspaceManager.minFontScale)...Double(WorkspaceManager.maxFontScale),
+                    step: Double(WorkspaceManager.fontScaleStep)
+                )
+                .controlSize(.small)
+
+                Button {
+                    workspace.increaseFontSize(showToast: false)
+                } label: {
+                    Text("A+")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .frame(width: 30, height: 24)
+                        .background(VeinTheme.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(workspace.fontScale >= WorkspaceManager.maxFontScale - 0.001)
+            }
+
+            // 快捷档位胶囊
+            HStack(spacing: 5) {
+                ForEach(FontScalePreset.presets) { preset in
+                    let active = abs(workspace.fontScale - preset.scale) < 0.025
+                    Button {
+                        workspace.setFontScale(preset.scale)
+                    } label: {
+                        Text(preset.label)
+                            .font(.system(size: 10.6, weight: active ? .semibold : .medium))
+                            .foregroundColor(active ? VeinTheme.accent : VeinTheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4.5)
+                            .background(active ? VeinTheme.accent.opacity(0.15) : VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    .stroke(active ? VeinTheme.accent.opacity(0.38) : VeinTheme.hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("快捷键：⌘+ 增大 · ⌘- 减小 · ⌘0 恢复默认")
+                .font(.system(size: 10.2))
+                .foregroundColor(VeinTheme.textMuted)
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+            // 顺手提供外观主题快速切换
+            HStack(spacing: 6) {
+                Text("外观")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                Spacer()
+                ForEach(AppAppearance.allCases) { mode in
+                    let active = workspace.appearance == mode
+                    Button {
+                        workspace.appearance = mode
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                            .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(active ? VeinTheme.selectedRow : VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+        .background(VeinTheme.sidebar)
     }
 }
 

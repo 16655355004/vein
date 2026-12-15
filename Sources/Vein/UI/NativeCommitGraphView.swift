@@ -56,6 +56,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
             rows: rows,
             selectedHash: selectedHash,
             scrollRequestID: scrollRequestID,
+            fontScale: context.environment.veinFontScale,
             isInitialAttach: true
         )
         return scrollView
@@ -69,6 +70,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
             rows: rows,
             selectedHash: selectedHash,
             scrollRequestID: scrollRequestID,
+            fontScale: context.environment.veinFontScale,
             isInitialAttach: false
         )
     }
@@ -79,6 +81,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         var rows: [GraphRowLayout] = []
         var selectedHash: String?
+        var fontScale: CGFloat = 1.0
         private var lastFingerprint: Int = 0
         private var lastHandledScrollRequestID: Int = 0
         private var contextCommit: CommitSummary?
@@ -87,21 +90,26 @@ struct NativeCommitGraphView: NSViewRepresentable {
             self.parent = parent
         }
 
-        func updateData(rows: [GraphRowLayout], selectedHash: String?, scrollRequestID: Int, isInitialAttach: Bool) {
+        func updateData(rows: [GraphRowLayout], selectedHash: String?, scrollRequestID: Int, fontScale: CGFloat, isInitialAttach: Bool) {
             let newFingerprint = rows.count ^ (rows.first?.commit.hash.hashValue ?? 0) ^ (rows.last?.commit.hash.hashValue ?? 0)
             let dataChanged = newFingerprint != lastFingerprint || rows.count != self.rows.count
             let selChanged = selectedHash != self.selectedHash
+            let scaleChanged = abs(fontScale - self.fontScale) > 0.001 || isInitialAttach
             let shouldScroll = (scrollRequestID > 0 && scrollRequestID != lastHandledScrollRequestID) || (isInitialAttach && scrollRequestID > 0)
 
             self.rows = rows
             self.selectedHash = selectedHash
+            self.fontScale = fontScale
             self.lastFingerprint = newFingerprint
             if shouldScroll {
                 self.lastHandledScrollRequestID = scrollRequestID
             }
 
             guard let tableView else { return }
-            if dataChanged {
+            if scaleChanged {
+                tableView.rowHeight = ceil(46 * fontScale)
+            }
+            if dataChanged || scaleChanged {
                 tableView.reloadData()
             } else if selChanged {
                 let visible = tableView.rows(in: tableView.visibleRect)
@@ -157,6 +165,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
             cell.configure(
                 layout: layout,
                 isSelected: layout.commit.hash == selectedHash,
+                fontScale: fontScale,
                 onClick: { [weak self] in
                     self?.parent.onSelect(layout.commit)
                 }
@@ -246,6 +255,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
 private final class CommitGraphCellView: NSTableCellView {
     private var layoutData: GraphRowLayout?
     private var isSelectedRow: Bool = false
+    private var fontScale: CGFloat = 1.0
     private var onClick: (() -> Void)?
 
     private let laneSpacing: CGFloat = 13
@@ -262,9 +272,10 @@ private final class CommitGraphCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(layout: GraphRowLayout, isSelected: Bool, onClick: @escaping () -> Void) {
+    func configure(layout: GraphRowLayout, isSelected: Bool, fontScale: CGFloat, onClick: @escaping () -> Void) {
         self.layoutData = layout
         self.isSelectedRow = isSelected
+        self.fontScale = fontScale
         self.onClick = onClick
         needsDisplay = true
     }
@@ -379,25 +390,28 @@ private final class CommitGraphCellView: NSTableCellView {
 
         // Top line: optional ref badges + subject
         var cursorX = contentX
-        let topTextY: CGFloat = 24
+        let s = fontScale
+        let topTextY: CGFloat = bounds.height * 0.52
+        let subjectH: CGFloat = ceil(16 * s)
+        let pillH: CGFloat = ceil(15.5 * s)
         let maxTopX = bounds.width - rightPad
 
         for badge in layout.commit.refs.prefix(2) {
             let pillAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 9.8, weight: .semibold),
+                .font: NSFont.systemFont(ofSize: 9.8 * s, weight: .semibold),
                 .foregroundColor: badgeTextColor(for: badge.kind)
             ]
             let titleStr = NSString(string: badge.name)
             let size = titleStr.size(withAttributes: pillAttrs)
-            let pillW = min(size.width + 10, 110)
+            let pillW = min(size.width + 10, ceil(120 * s))
             if cursorX + pillW + 40 > maxTopX { break }
 
-            let pillRect = NSRect(x: cursorX, y: topTextY - 1, width: pillW, height: 15.5)
+            let pillRect = NSRect(x: cursorX, y: topTextY - 1, width: pillW, height: pillH)
             badgeBgColor(for: badge.kind).setFill()
             NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
 
             titleStr.draw(
-                in: NSRect(x: cursorX + 5, y: topTextY + 0.5, width: pillW - 10, height: 13),
+                in: NSRect(x: cursorX + 5, y: topTextY + (pillH - size.height) / 2 - 1, width: pillW - 10, height: size.height),
                 withAttributes: pillAttrs
             )
             cursorX += pillW + 5
@@ -406,20 +420,21 @@ private final class CommitGraphCellView: NSTableCellView {
         let subjectStyle = NSMutableParagraphStyle()
         subjectStyle.lineBreakMode = .byTruncatingTail
         let subjectAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12.2, weight: isSelectedRow ? .semibold : .medium),
+            .font: NSFont.systemFont(ofSize: 12.2 * s, weight: isSelectedRow ? .semibold : .medium),
             .foregroundColor: VeinTheme.nsTextPrimary,
             .paragraphStyle: subjectStyle
         ]
         let subjectW = max(0, maxTopX - cursorX)
         NSString(string: layout.commit.subject).draw(
-            in: NSRect(x: cursorX, y: topTextY - 1, width: subjectW, height: 16),
+            in: NSRect(x: cursorX, y: topTextY - 1, width: subjectW, height: subjectH),
             withAttributes: subjectAttrs
         )
 
         // Bottom line: author + relative date + short SHA
-        let metaY: CGFloat = 6
+        let metaY: CGFloat = max(4, bounds.height * 0.12)
+        let metaH: CGFloat = ceil(14 * s)
         let shaAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 10.3, weight: .regular),
+            .font: NSFont.monospacedSystemFont(ofSize: 10.3 * s, weight: .regular),
             .foregroundColor: VeinTheme.nsTextMuted
         ]
         let shaStr = NSString(string: layout.commit.shortHash)
@@ -429,14 +444,14 @@ private final class CommitGraphCellView: NSTableCellView {
         let metaStyle = NSMutableParagraphStyle()
         metaStyle.lineBreakMode = .byTruncatingTail
         let metaAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.8, weight: .regular),
+            .font: NSFont.systemFont(ofSize: 10.8 * s, weight: .regular),
             .foregroundColor: VeinTheme.nsTextSecondary,
             .paragraphStyle: metaStyle
         ]
         let metaText = "\(layout.commit.authorName) · \(layout.commit.relativeDate)"
         let metaW = max(0, maxTopX - shaW - 8 - contentX)
         NSString(string: metaText).draw(
-            in: NSRect(x: contentX, y: metaY, width: metaW, height: 14),
+            in: NSRect(x: contentX, y: metaY, width: metaW, height: metaH),
             withAttributes: metaAttrs
         )
     }

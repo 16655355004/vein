@@ -22,6 +22,59 @@ final class WorkspaceManager: ObservableObject {
             applyWindowAppearance()
         }
     }
+    @Published var fontScale: CGFloat = 1.0 {
+        didSet {
+            let clamped = Self.clampFontScale(fontScale)
+            if abs(clamped - fontScale) > 0.0001 {
+                fontScale = clamped
+                return
+            }
+            UserDefaults.standard.set(Double(fontScale), forKey: Self.fontScaleKey)
+        }
+    }
+
+    static let minFontScale: CGFloat = 0.85
+    static let maxFontScale: CGFloat = 1.45
+    static let fontScaleStep: CGFloat = 0.05
+
+    var fontScalePercent: Int {
+        Int((fontScale * 100).rounded())
+    }
+
+    static func clampFontScale(_ value: CGFloat) -> CGFloat {
+        let clamped = min(max(value, minFontScale), maxFontScale)
+        return (clamped * 100).rounded() / 100
+    }
+
+    func increaseFontSize(showToast: Bool = true) {
+        let next = Self.clampFontScale(fontScale + 0.10)
+        fontScale = next
+        if showToast {
+            activeState.showToast("字体大小：\(fontScalePercent)%")
+        }
+    }
+
+    func decreaseFontSize(showToast: Bool = true) {
+        let next = Self.clampFontScale(fontScale - 0.10)
+        fontScale = next
+        if showToast {
+            activeState.showToast("字体大小：\(fontScalePercent)%")
+        }
+    }
+
+    func resetFontSize(showToast: Bool = true) {
+        fontScale = 1.0
+        if showToast {
+            activeState.showToast("已恢复默认字体大小 (100%)")
+        }
+    }
+
+    func setFontScale(_ scale: CGFloat, showToast: Bool = false) {
+        fontScale = Self.clampFontScale(scale)
+        if showToast {
+            activeState.showToast("字体大小：\(fontScalePercent)%")
+        }
+    }
 
     private static let openRepoPathsKey = "com.vein.openRepoPaths"
     private static let activeRepoPathKey = "com.vein.activeRepoPath"
@@ -29,6 +82,7 @@ final class WorkspaceManager: ObservableObject {
     private static let lastRepoKey = "com.vein.lastRepoPath"
     private static let appearanceKey = "com.vein.appearance"
     private static let sidebarVisibleKey = "com.vein.showRepoSidebar"
+    private static let fontScaleKey = "com.vein.fontScale"
 
     var activeState: AppState {
         if let found = tabs.first(where: { $0.id == activeTabID }) {
@@ -69,6 +123,10 @@ final class WorkspaceManager: ObservableObject {
         }
         if UserDefaults.standard.object(forKey: Self.sidebarVisibleKey) != nil {
             self.showRepoSidebar = UserDefaults.standard.bool(forKey: Self.sidebarVisibleKey)
+        }
+        let savedScale = UserDefaults.standard.double(forKey: Self.fontScaleKey)
+        if savedScale >= Double(Self.minFontScale) && savedScale <= Double(Self.maxFontScale) {
+            self.fontScale = Self.clampFontScale(CGFloat(savedScale))
         }
         if let data = UserDefaults.standard.data(forKey: Self.recentReposKey),
            let decoded = try? JSONDecoder().decode([RepositoryInfo].self, from: data) {

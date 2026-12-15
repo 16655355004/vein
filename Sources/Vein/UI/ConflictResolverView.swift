@@ -83,6 +83,7 @@ struct RepoOperationBanner: View {
 /// 冲突文件块级解决视图：清晰对比当前更改 (Ours) 与传入更改 (Theirs)，支持逐块或整文件一键解决。
 struct ConflictResolverView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     let file: FileChange
     let document: ConflictDocument
 
@@ -226,7 +227,7 @@ struct ConflictResolverView: View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(preview.enumerated()), id: \.offset) { _, line in
                 Text(line.isEmpty ? " " : line)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5 * fontScale, design: .monospaced))
                     .foregroundColor(VeinTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -256,6 +257,7 @@ struct ConflictResolverView: View {
 }
 
 private struct ConflictBlockCard: View {
+    @Environment(\.veinFontScale) private var fontScale
     let block: ConflictBlock
     let onResolve: (ConflictResolutionChoice) -> Void
 
@@ -326,7 +328,7 @@ private struct ConflictBlockCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line.isEmpty ? " " : line)
-                            .font(.system(size: 11.8, design: .monospaced))
+                            .font(.system(size: 11.8 * fontScale, design: .monospaced))
                             .foregroundColor(VeinTheme.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)

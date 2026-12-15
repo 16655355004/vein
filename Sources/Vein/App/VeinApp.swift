@@ -12,6 +12,7 @@ struct VeinApp: App {
                 .environmentObject(workspace)
                 .environmentObject(workspace.updater)
                 .environmentObject(workspace.aiCommit)
+                .environment(\.veinFontScale, workspace.fontScale)
                 .frame(minWidth: 920, minHeight: 580)
                 .onAppear {
                     workspace.applyWindowAppearance()
@@ -168,6 +169,38 @@ struct VeinApp: App {
                 ForEach(AppAppearance.allCases) { mode in
                     Button(mode.label) {
                         workspace.appearance = mode
+                    }
+                }
+
+                Divider()
+
+                Button("增大字体") {
+                    workspace.increaseFontSize()
+                }
+                .keyboardShortcut("=", modifiers: [.command])
+
+                Button("减小字体") {
+                    workspace.decreaseFontSize()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+
+                Button("默认字体大小 (100%)") {
+                    workspace.resetFontSize()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+
+                Menu("字体大小预设（当前 \(workspace.fontScalePercent)%）") {
+                    ForEach(FontScalePreset.presets) { preset in
+                        Button {
+                            workspace.setFontScale(preset.scale, showToast: true)
+                        } label: {
+                            let pct = Int((preset.scale * 100).rounded())
+                            if abs(workspace.fontScale - preset.scale) < 0.02 {
+                                Label("\(preset.label) (\(pct)%)", systemImage: "checkmark")
+                            } else {
+                                Text("\(preset.label) (\(pct)%)")
+                            }
+                        }
                     }
                 }
             }

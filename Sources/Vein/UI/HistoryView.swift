@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HistoryView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
 
     var body: some View {
         HSplitView {
@@ -17,7 +18,7 @@ struct HistoryView: View {
                         set: { appState.updateHistorySearch($0) }
                     ))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12 * fontScale))
                     .foregroundColor(VeinTheme.textPrimary)
 
                     if !appState.historySearch.isEmpty {
@@ -172,6 +173,7 @@ struct HistoryView: View {
 
 private struct CommitInspectorPane: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     @State private var dummySelection: Set<Int> = []
 
     var body: some View {
@@ -181,7 +183,7 @@ private struct CommitInspectorPane: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 10) {
                         Text(detail.summary.subject)
-                            .font(.system(size: 14.5, weight: .semibold))
+                            .font(.system(size: 14.5 * fontScale, weight: .semibold))
                             .foregroundColor(VeinTheme.textPrimary)
                             .textSelection(.enabled)
 
@@ -192,9 +194,9 @@ private struct CommitInspectorPane: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(detail.summary.shortHash)
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 11 * fontScale, weight: .medium, design: .monospaced))
                                 Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 9.5))
+                                    .font(.system(size: 9.5 * fontScale))
                             }
                             .foregroundColor(VeinTheme.textSecondary)
                             .padding(.horizontal, 8)
@@ -212,25 +214,25 @@ private struct CommitInspectorPane: View {
 
                     if !detail.body.isEmpty {
                         Text(detail.body)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12 * fontScale))
                             .foregroundColor(VeinTheme.textSecondary)
-                            .lineLimit(4)
+                            .lineLimit(5)
                             .textSelection(.enabled)
                     }
 
                     HStack(spacing: 10) {
                         Text(detail.summary.authorName)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11.5 * fontScale, weight: .medium))
                             .foregroundColor(VeinTheme.textPrimary)
 
                         Text(detail.summary.relativeDate)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11.5 * fontScale))
                             .foregroundColor(VeinTheme.textMuted)
 
                         Spacer()
 
                         Text("\(detail.files.count) 个文件")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(.system(size: 11 * fontScale, weight: .medium).monospacedDigit())
                             .foregroundColor(VeinTheme.textSecondary)
 
                         IgnoreWhitespaceToggle()
@@ -257,11 +259,11 @@ private struct CommitInspectorPane: View {
                                 } label: {
                                     HStack(spacing: 5) {
                                         Text(file.kind.label)
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 9.5 * fontScale, weight: .bold, design: .monospaced))
                                             .foregroundColor(VeinTheme.statusColor(for: file.kind))
 
                                         Text(file.fileName)
-                                            .font(.system(size: 11.4, weight: active ? .semibold : .regular))
+                                            .font(.system(size: 11.4 * fontScale, weight: active ? .semibold : .regular))
                                             .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
 
                                         if !file.isBinary && (file.additions > 0 || file.deletions > 0) {

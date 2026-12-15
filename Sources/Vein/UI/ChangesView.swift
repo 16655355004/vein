@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChangesView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     @State private var sidebarWidth: CGFloat = 278
 
     private var filteredStaged: [FileChange] {
@@ -32,7 +33,7 @@ struct ChangesView: View {
                             .foregroundColor(VeinTheme.textMuted)
                         TextField("筛选变更文件…", text: $appState.changesFileFilter)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11.5 * fontScale))
                             .foregroundColor(VeinTheme.textPrimary)
                         if !appState.changesFileFilter.isEmpty {
                             Button {
@@ -127,6 +128,7 @@ struct ChangesView: View {
 // MARK: - Section Header
 
 private struct ChangeSectionHeader: View {
+    @Environment(\.veinFontScale) private var fontScale
     let title: String
     let count: Int
     let actionLabel: String
@@ -136,12 +138,12 @@ private struct ChangeSectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 10.2, weight: .semibold))
+                .font(.system(size: 10.2 * fontScale, weight: .semibold))
                 .tracking(0.8)
                 .foregroundColor(VeinTheme.textMuted)
 
             Text("\(count)")
-                .font(.system(size: 10.2, weight: .medium).monospacedDigit())
+                .font(.system(size: 10.2 * fontScale, weight: .medium).monospacedDigit())
                 .foregroundColor(VeinTheme.textSecondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
@@ -152,7 +154,7 @@ private struct ChangeSectionHeader: View {
 
             Button(action: onAction) {
                 Text(actionLabel)
-                    .font(.system(size: 10.8, weight: .medium))
+                    .font(.system(size: 10.8 * fontScale, weight: .medium))
                     .foregroundColor(isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary)
             }
             .buttonStyle(.plain)
@@ -167,6 +169,7 @@ private struct ChangeSectionHeader: View {
 
 private struct FileChangeRow: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     let file: FileChange
     let isSelected: Bool
     let onSelect: () -> Void
@@ -178,22 +181,22 @@ private struct FileChangeRow: View {
         HStack(spacing: 8) {
             // Crisp monochrome-accent status glyph
             Text(file.kind.label)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .font(.system(size: 10 * fontScale, weight: .bold, design: .monospaced))
                 .foregroundColor(VeinTheme.statusColor(for: file.kind))
-                .frame(width: 16, height: 16)
+                .frame(width: ceil(16 * fontScale), height: ceil(16 * fontScale))
                 .background(VeinTheme.statusColor(for: file.kind).opacity(0.13))
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.fileName)
-                    .font(.system(size: 12.2, weight: isSelected ? .semibold : .regular))
+                    .font(.system(size: 12.2 * fontScale, weight: isSelected ? .semibold : .regular))
                     .foregroundColor(VeinTheme.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                 if !file.directoryPath.isEmpty {
                     Text(file.directoryPath)
-                        .font(.system(size: 10.4))
+                        .font(.system(size: 10.4 * fontScale))
                         .foregroundColor(VeinTheme.textMuted)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -232,18 +235,18 @@ private struct FileChangeRow: View {
                 HStack(spacing: 4) {
                     if adds > 0 {
                         Text("+\(adds)")
-                            .font(.system(size: 10.2, design: .monospaced))
+                            .font(.system(size: 10.2 * fontScale, design: .monospaced))
                             .foregroundColor(VeinTheme.addText.opacity(0.9))
                     }
                     if dels > 0 {
                         Text("-\(dels)")
-                            .font(.system(size: 10.2, design: .monospaced))
+                            .font(.system(size: 10.2 * fontScale, design: .monospaced))
                             .foregroundColor(VeinTheme.delText.opacity(0.9))
                     }
                 }
             }
         }
-        .frame(minHeight: 22)
+        .frame(minHeight: ceil(22 * fontScale))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(
@@ -305,6 +308,7 @@ private struct CleanWorkingTreeState: View {
 private struct CommitComposerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var aiCommit: AICommitService
+    @Environment(\.veinFontScale) private var fontScale
 
     @State private var isExpanded = false
     @State private var isAIHovered = false
@@ -337,7 +341,7 @@ private struct CommitComposerView: View {
             ZStack(alignment: .topLeading) {
                 if appState.commitMessage.isEmpty {
                     Text(appState.isAmend ? "修订上一次提交说明…" : "输入提交说明… (⌘↩)")
-                        .font(.system(size: CommitTextView.fontSize))
+                        .font(.system(size: CommitTextView.fontSize * fontScale))
                         .foregroundColor(VeinTheme.textMuted)
                         .padding(.leading, CommitTextView.insetX)
                         .padding(.top, CommitTextView.insetY)
@@ -558,6 +562,7 @@ private struct CommitComposerView: View {
 
 private struct DiffWorkspacePane: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
 
     var body: some View {
         if let file = appState.selectedFile {
@@ -565,7 +570,7 @@ private struct DiffWorkspacePane: View {
                 // Ultra-clean file bar
                 HStack(spacing: 10) {
                     Text(file.kind.description)
-                        .font(.system(size: 10.2, weight: .semibold))
+                        .font(.system(size: 10.2 * fontScale, weight: .semibold))
                         .foregroundColor(VeinTheme.statusColor(for: file.kind))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
@@ -573,7 +578,7 @@ private struct DiffWorkspacePane: View {
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 
                     Text(file.path)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12 * fontScale, weight: .medium, design: .monospaced))
                         .foregroundColor(VeinTheme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -585,7 +590,7 @@ private struct DiffWorkspacePane: View {
                             Text("-\(diff.totalDeletions)")
                                 .foregroundColor(VeinTheme.delText)
                         }
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(.system(size: 11 * fontScale, weight: .medium, design: .monospaced))
                     }
 
                     Spacer()

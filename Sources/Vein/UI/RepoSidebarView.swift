@@ -5,6 +5,7 @@ import SwiftUI
 struct RepoSidebarView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var workspace: WorkspaceManager
+    @Environment(\.veinFontScale) private var fontScale
 
     @State private var filterText = ""
     @State private var expandBranches = true
@@ -58,7 +59,7 @@ struct RepoSidebarView: View {
                     .foregroundColor(VeinTheme.textMuted)
                 TextField("筛选分支 / 远程 / 标签…", text: $filterText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11.5 * fontScale))
                     .foregroundColor(VeinTheme.textPrimary)
                 if !filterText.isEmpty {
                     Button {
@@ -164,15 +165,15 @@ struct RepoSidebarView: View {
                                         .font(.system(size: 10))
                                         .foregroundColor(VeinTheme.textSecondary)
                                     Text(group.remote)
-                                        .font(.system(size: 11.4, weight: .medium))
+                                        .font(.system(size: 11.4 * fontScale, weight: .medium))
                                         .foregroundColor(VeinTheme.textSecondary)
                                     Spacer()
                                     Text("\(group.branches.count)")
-                                        .font(.system(size: 9.8).monospacedDigit())
+                                        .font(.system(size: 9.8 * fontScale).monospacedDigit())
                                         .foregroundColor(VeinTheme.textMuted)
                                 }
                                 .padding(.horizontal, 12)
-                                .frame(height: 24)
+                                .frame(height: ceil(24 * fontScale))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -301,6 +302,7 @@ struct RepoSidebarView: View {
 }
 
 private struct SidebarSectionHeader<Trailing: View>: View {
+    @Environment(\.veinFontScale) private var fontScale
     let title: String
     let count: Int
     @Binding var isExpanded: Bool
@@ -315,15 +317,15 @@ private struct SidebarSectionHeader<Trailing: View>: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 8.5 * fontScale, weight: .bold))
                         .foregroundColor(VeinTheme.textMuted)
                         .frame(width: 10)
                     Text(title)
-                        .font(.system(size: 10.6, weight: .semibold))
+                        .font(.system(size: 10.6 * fontScale, weight: .semibold))
                         .foregroundColor(VeinTheme.textSecondary)
                     if count > 0 {
                         Text("\(count)")
-                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .font(.system(size: 9.5 * fontScale, weight: .medium).monospacedDigit())
                             .foregroundColor(VeinTheme.textMuted)
                     }
                 }
@@ -343,6 +345,7 @@ private struct SidebarSectionHeader<Trailing: View>: View {
 
 private struct SidebarBranchRow: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     let branch: BranchInfo
     var indent: CGFloat = 0
     @State private var isHovered = false
@@ -370,7 +373,7 @@ private struct SidebarBranchRow: View {
                 .frame(width: 13)
 
             Text(displayName)
-                .font(.system(size: 11.6, weight: (branch.isCurrent || isSidebarSelected) ? .semibold : .regular))
+                .font(.system(size: 11.6 * fontScale, weight: (branch.isCurrent || isSidebarSelected) ? .semibold : .regular))
                 .foregroundColor((branch.isCurrent || isSidebarSelected) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -422,12 +425,12 @@ private struct SidebarBranchRow: View {
                             .foregroundColor(VeinTheme.modText)
                     }
                 }
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .font(.system(size: 10 * fontScale, weight: .semibold).monospacedDigit())
             }
         }
         .padding(.leading, 12 + indent)
         .padding(.trailing, 8)
-        .frame(height: 26)
+        .frame(height: ceil(26 * fontScale))
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : (branch.isCurrent ? VeinTheme.selectedRow.opacity(0.45) : Color.clear)))
@@ -516,6 +519,7 @@ private struct SidebarBranchRow: View {
 
 private struct SidebarTagRow: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     let tag: TagInfo
     @State private var isHovered = false
 
@@ -526,20 +530,20 @@ private struct SidebarTagRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "tag")
-                .font(.system(size: 9.5))
+                .font(.system(size: 9.5 * fontScale))
                 .foregroundColor(VeinTheme.modText)
                 .frame(width: 13)
             Text(tag.name)
-                .font(.system(size: 11.4, weight: isSidebarSelected ? .semibold : .regular, design: .monospaced))
+                .font(.system(size: 11.4 * fontScale, weight: isSidebarSelected ? .semibold : .regular, design: .monospaced))
                 .foregroundColor(isSidebarSelected ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
             Spacer()
             Text(tag.commitHash)
-                .font(.system(size: 9.8, design: .monospaced))
+                .font(.system(size: 9.8 * fontScale, design: .monospaced))
                 .foregroundColor(VeinTheme.textMuted)
         }
         .padding(.horizontal, 12)
-        .frame(height: 25)
+        .frame(height: ceil(25 * fontScale))
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
@@ -562,23 +566,24 @@ private struct SidebarTagRow: View {
 
 private struct SidebarStashRow: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.veinFontScale) private var fontScale
     let stash: StashEntry
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "tray")
-                .font(.system(size: 9.8))
+                .font(.system(size: 9.8 * fontScale))
                 .foregroundColor(VeinTheme.textMuted)
                 .frame(width: 13)
             Text(stash.message)
-                .font(.system(size: 11.3))
+                .font(.system(size: 11.3 * fontScale))
                 .foregroundColor(VeinTheme.textSecondary)
                 .lineLimit(1)
             Spacer()
         }
         .padding(.horizontal, 12)
-        .frame(height: 25)
+        .frame(height: ceil(25 * fontScale))
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isHovered ? VeinTheme.hover : Color.clear)

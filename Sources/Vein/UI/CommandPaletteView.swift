@@ -255,6 +255,22 @@ struct CommandPaletteOverlay: View {
         ))
 
         items.append(PaletteAction(
+            id: "font-increase", title: "增大字体", subtitle: "当前 \(workspace.fontScalePercent)%，放大代码、图谱与列表文字",
+            icon: "textformat.size.larger", shortcut: "⌘+",
+            perform: { workspace.increaseFontSize() }
+        ))
+        items.append(PaletteAction(
+            id: "font-decrease", title: "减小字体", subtitle: "当前 \(workspace.fontScalePercent)%",
+            icon: "textformat.size.smaller", shortcut: "⌘-",
+            perform: { workspace.decreaseFontSize() }
+        ))
+        items.append(PaletteAction(
+            id: "font-reset", title: "恢复默认字体大小 (100%)", subtitle: "重置全局缩放比例为 100%",
+            icon: "textformat.size", shortcut: "⌘0",
+            perform: { workspace.resetFontSize() }
+        ))
+
+        items.append(PaletteAction(
             id: "theme-dark", title: "外观：曜石黑", subtitle: "深邃极简暗色主题",
             icon: "moon.fill", shortcut: nil,
             perform: { appState.appearance = .dark }

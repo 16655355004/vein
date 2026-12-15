@@ -46,6 +46,7 @@ struct NativeDiffView: NSViewRepresentable {
         scrollView.documentView = tableView
         context.coordinator.tableView = tableView
         context.coordinator.scrollView = scrollView
+        context.coordinator.applyFontScale(context.environment.veinFontScale)
         context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
 
         return scrollView
@@ -56,6 +57,7 @@ struct NativeDiffView: NSViewRepresentable {
         scrollView.backgroundColor = VeinTheme.nsCanvas
         context.coordinator.tableView?.backgroundColor = VeinTheme.nsCanvas
 
+        let fontScaleChanged = context.coordinator.applyFontScale(context.environment.veinFontScale)
         let needsFullReload = context.coordinator.lastDiffID != diff.id ||
                               context.coordinator.lastDiffHash != diff.hashValue ||
                               context.coordinator.lastMode != mode ||
@@ -63,6 +65,8 @@ struct NativeDiffView: NSViewRepresentable {
 
         if needsFullReload {
             context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
+        } else if fontScaleChanged {
+            context.coordinator.reloadForFontChange()
         } else if context.coordinator.lastSelectedIDs != selectedLineIDs {
             context.coordinator.updateSelectionState(selectedLineIDs)
         }
@@ -93,11 +97,31 @@ struct NativeDiffView: NSViewRepresentable {
         private var lastClickedHunkID: Int?
 
         private var language: SyntaxHighlighter.Language = .plain
-        private let codeFont = NSFont.monospacedSystemFont(ofSize: 12.2, weight: .regular)
-        private let gutterFont = NSFont.monospacedDigitSystemFont(ofSize: 10.8, weight: .regular)
+        private var fontScale: CGFloat = 1.0
+        private var codeFont = NSFont.monospacedSystemFont(ofSize: 12.2, weight: .regular)
+        private var gutterFont = NSFont.monospacedDigitSystemFont(ofSize: 10.8, weight: .regular)
+        private var signFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
 
         init(parent: NativeDiffView) {
             self.parent = parent
+        }
+
+        @discardableResult
+        func applyFontScale(_ scale: CGFloat) -> Bool {
+            guard abs(scale - fontScale) > 0.001 else { return false }
+            fontScale = scale
+            codeFont = NSFont.monospacedSystemFont(ofSize: 12.2 * scale, weight: .regular)
+            gutterFont = NSFont.monospacedDigitSystemFont(ofSize: 10.8 * scale, weight: .regular)
+            signFont = NSFont.monospacedSystemFont(ofSize: 12.0 * scale, weight: .semibold)
+            return true
+        }
+
+        func reloadForFontChange() {
+            guard let tableView else { return }
+            let savedOrigin = scrollView?.contentView.bounds.origin ?? .zero
+            tableView.reloadData()
+            scrollView?.contentView.scroll(to: savedOrigin)
+            scrollView?.reflectScrolledClipView(scrollView!.contentView)
         }
 
         func rebuildRows(diff: DiffFile, mode: DiffDisplayMode, selectedIDs: Set<Int>) {
@@ -178,12 +202,13 @@ struct NativeDiffView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            guard row < rows.count else { return 21 }
+            let lineH = ceil(21 * fontScale)
+            guard row < rows.count else { return lineH }
             switch rows[row] {
             case .hunkHeader(_, let isFirst):
-                return isFirst ? 34 : 42
+                return isFirst ? ceil(34 * fontScale) : ceil(42 * fontScale)
             case .unifiedLine, .splitPair:
-                return 21
+                return lineH
             }
         }
 
@@ -207,6 +232,7 @@ struct NativeDiffView: NSViewRepresentable {
                     isInteractive: parent.isInteractive,
                     isStaged: parent.diff.isStaged,
                     selectedCount: selectedInHunk,
+                    fontScale: fontScale,
                     onPrimaryAction: { [weak self] in
                         guard let self else { return }
                         if selectedInHunk > 0 {
@@ -232,6 +258,8 @@ struct NativeDiffView: NSViewRepresentable {
                     language: language,
                     codeFont: codeFont,
                     gutterFont: gutterFont,
+                    signFont: signFont,
+                    fontScale: fontScale,
                     isDark: isDark,
                     isInteractive: parent.isInteractive && (line.kind == .addition || line.kind == .deletion),
                     isSelected: isSelected,
@@ -254,6 +282,7 @@ struct NativeDiffView: NSViewRepresentable {
                     language: language,
                     codeFont: codeFont,
                     gutterFont: gutterFont,
+                    fontScale: fontScale,
                     isDark: isDark,
                     isInteractive: parent.isInteractive,
                     leftSelected: leftSel,
@@ -312,6 +341,7 @@ private final class HunkHeaderCellView: NSTableCellView {
     private var onPrimary: (() -> Void)?
     private var onDiscard: (() -> Void)?
     private var isFirstHunk: Bool = true
+    private var fontScale: CGFloat = 1.0
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -359,12 +389,17 @@ private final class HunkHeaderCellView: NSTableCellView {
         isInteractive: Bool,
         isStaged: Bool,
         selectedCount: Int,
+        fontScale: CGFloat,
         onPrimaryAction: @escaping () -> Void,
         onDiscardAction: @escaping () -> Void
     ) {
         self.isFirstHunk = isFirst
+        self.fontScale = fontScale
         self.onPrimary = onPrimaryAction
         self.onDiscard = onDiscardAction
+
+        rangeLabel.font = NSFont.monospacedSystemFont(ofSize: 11 * fontScale, weight: .medium)
+        contextLabel.font = NSFont.monospacedSystemFont(ofSize: 11 * fontScale, weight: .regular)
 
         bgView.layer?.backgroundColor = VeinTheme.nsHunkHeaderBg.cgColor
         topDivider.layer?.backgroundColor = VeinTheme.nsHairline.cgColor
@@ -414,12 +449,13 @@ private final class HunkHeaderCellView: NSTableCellView {
         }
 
         rangeLabel.sizeToFit()
-        let rangeW = min(rangeLabel.frame.width + 4, 210)
-        rangeLabel.frame = NSRect(x: 14, y: (barHeight - 16) / 2, width: rangeW, height: 16)
+        let labelH = ceil(16 * fontScale)
+        let rangeW = min(rangeLabel.frame.width + 4, ceil(210 * fontScale))
+        rangeLabel.frame = NSRect(x: 14, y: (barHeight - labelH) / 2, width: rangeW, height: labelH)
 
         let ctxX = 14 + rangeW + 10
         let ctxW = max(0, rightEdge - ctxX - 8)
-        contextLabel.frame = NSRect(x: ctxX, y: (barHeight - 16) / 2, width: ctxW, height: 16)
+        contextLabel.frame = NSRect(x: ctxX, y: (barHeight - labelH) / 2, width: ctxW, height: labelH)
     }
 }
 
@@ -481,12 +517,15 @@ private final class PillActionButton: NSButton {
 private final class UnifiedDiffLineCellView: NSTableCellView {
     private var line: DiffLine?
     private var attributedCode: NSAttributedString?
+    private var codeFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12.2, weight: .regular)
     private var gutterFont: NSFont = NSFont.monospacedDigitSystemFont(ofSize: 10.8, weight: .regular)
+    private var signFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
+    private var fontScale: CGFloat = 1.0
     private var isInteractive: Bool = false
     private var isSelectedLine: Bool = false
     private var onToggleSelect: ((Bool) -> Void)?
 
-    private let gutterWidth: CGFloat = 94
+    private var gutterWidth: CGFloat { ceil(94 * max(1.0, fontScale)) }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -504,13 +543,18 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         language: SyntaxHighlighter.Language,
         codeFont: NSFont,
         gutterFont: NSFont,
+        signFont: NSFont,
+        fontScale: CGFloat,
         isDark: Bool,
         isInteractive: Bool,
         isSelected: Bool,
         onToggleSelect: @escaping (Bool) -> Void
     ) {
         self.line = line
+        self.codeFont = codeFont
         self.gutterFont = gutterFont
+        self.signFont = signFont
+        self.fontScale = fontScale
         self.isInteractive = isInteractive
         self.isSelectedLine = isSelected
         self.onToggleSelect = onToggleSelect
@@ -610,24 +654,28 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
             .paragraphStyle: numStyle
         ]
 
-        let numY = (bounds.height - 14) / 2
+        let numH = ceil(gutterFont.ascender - gutterFont.descender + 2)
+        let numY = (bounds.height - numH) / 2
+        let colW = floor((gutterWidth - 14) / 2)
         if let oldN = line.oldLineNumber {
-            NSString(string: "\(oldN)").draw(in: NSRect(x: 4, y: numY, width: 38, height: 15), withAttributes: numAttrs)
+            NSString(string: "\(oldN)").draw(in: NSRect(x: 4, y: numY, width: colW, height: numH), withAttributes: numAttrs)
         }
         if let newN = line.newLineNumber {
-            NSString(string: "\(newN)").draw(in: NSRect(x: 46, y: numY, width: 38, height: 15), withAttributes: numAttrs)
+            NSString(string: "\(newN)").draw(in: NSRect(x: 8 + colW, y: numY, width: colW, height: numH), withAttributes: numAttrs)
         }
 
         // +/- sign column
+        let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
+        let codeY = (bounds.height - codeH) / 2
         let signAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold),
+            .font: signFont,
             .foregroundColor: signColor
         ]
-        NSString(string: sign).draw(at: NSPoint(x: gutterWidth + 8, y: (bounds.height - 16) / 2), withAttributes: signAttrs)
+        NSString(string: sign).draw(at: NSPoint(x: gutterWidth + 8, y: codeY), withAttributes: signAttrs)
 
         // Code line
         if let attributedCode {
-            attributedCode.draw(at: NSPoint(x: gutterWidth + 24, y: (bounds.height - 16) / 2))
+            attributedCode.draw(at: NSPoint(x: gutterWidth + ceil(24 * max(1.0, fontScale * 0.95)), y: codeY))
         }
     }
 }
@@ -639,13 +687,15 @@ private final class SplitDiffLineCellView: NSTableCellView {
     private var rightLine: DiffLine?
     private var leftAttr: NSAttributedString?
     private var rightAttr: NSAttributedString?
+    private var codeFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12.2, weight: .regular)
     private var gutterFont: NSFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    private var fontScale: CGFloat = 1.0
     private var isInteractive: Bool = false
     private var leftSelected: Bool = false
     private var rightSelected: Bool = false
     private var onToggleLine: ((DiffLine, Bool) -> Void)?
 
-    private let halfGutterWidth: CGFloat = 46
+    private var halfGutterWidth: CGFloat { ceil(46 * max(1.0, fontScale)) }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -664,6 +714,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
         language: SyntaxHighlighter.Language,
         codeFont: NSFont,
         gutterFont: NSFont,
+        fontScale: CGFloat,
         isDark: Bool,
         isInteractive: Bool,
         leftSelected: Bool,
@@ -672,7 +723,9 @@ private final class SplitDiffLineCellView: NSTableCellView {
     ) {
         self.leftLine = left
         self.rightLine = right
+        self.codeFont = codeFont
         self.gutterFont = gutterFont
+        self.fontScale = fontScale
         self.isInteractive = isInteractive
         self.leftSelected = leftSelected
         self.rightSelected = rightSelected
@@ -798,15 +851,17 @@ private final class SplitDiffLineCellView: NSTableCellView {
         ]
 
         let lineNum = isLeft ? line.oldLineNumber : line.newLineNumber
+        let numH = ceil(gutterFont.ascender - gutterFont.descender + 2)
         if let n = lineNum {
             NSString(string: "\(n)").draw(
-                in: NSRect(x: rect.minX + 4, y: (rect.height - 14) / 2, width: halfGutterWidth - 10, height: 15),
+                in: NSRect(x: rect.minX + 4, y: (rect.height - numH) / 2, width: halfGutterWidth - 10, height: numH),
                 withAttributes: numAttrs
             )
         }
 
         if let attr {
-            attr.draw(at: NSPoint(x: rect.minX + halfGutterWidth + 10, y: (rect.height - 16) / 2))
+            let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
+            attr.draw(at: NSPoint(x: rect.minX + halfGutterWidth + 10, y: (rect.height - codeH) / 2))
         }
 
         ctx.restoreGState()

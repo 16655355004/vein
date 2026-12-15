@@ -154,3 +154,30 @@ enum VeinTheme {
         }
     }
 }
+
+// MARK: - Global Font Scale Environment Key
+
+private struct VeinFontScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1.0
+}
+
+extension EnvironmentValues {
+    var veinFontScale: CGFloat {
+        get { self[VeinFontScaleKey.self] }
+        set { self[VeinFontScaleKey.self] = newValue }
+    }
+}
+
+struct FontScalePreset: Identifiable {
+    let id: String
+    let label: String
+    let scale: CGFloat
+
+    static let presets: [FontScalePreset] = [
+        FontScalePreset(id: "compact", label: "紧凑", scale: 0.90),
+        FontScalePreset(id: "default", label: "标准", scale: 1.00),
+        FontScalePreset(id: "comfortable", label: "舒适", scale: 1.15),
+        FontScalePreset(id: "large", label: "大号", scale: 1.30),
+        FontScalePreset(id: "xlarge", label: "超大", scale: 1.40)
+    ]
+}
