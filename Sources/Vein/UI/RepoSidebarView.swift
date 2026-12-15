@@ -380,25 +380,43 @@ private struct SidebarBranchRow: View {
 
             Spacer(minLength: 4)
 
-            // 非当前分支悬停时提供快捷操作图标（更新 / 并入指定分支）
+            // 悬停快捷操作（同步更新/推送 + 并入指定分支）
             if isHovered {
                 HStack(spacing: 3) {
-                    if !branch.isRemote && !branch.isCurrent && branch.behind > 0 {
+                    if !branch.isRemote && branch.behind > 0 {
                         Button {
-                            appState.updateBranchFastForward(branch)
-                        } label: {
-                            HStack(spacing: 2) {
-                                Text("\(branch.behind)↓")
-                                    .font(.system(size: 9.8, weight: .semibold).monospacedDigit())
+                            if branch.isCurrent {
+                                appState.pull()
+                            } else {
+                                appState.updateBranchFastForward(branch)
                             }
-                            .foregroundColor(VeinTheme.modText)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(VeinTheme.modText.opacity(0.18))
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        } label: {
+                            Text("\(branch.behind)↓")
+                                .font(.system(size: 9.8 * fontScale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(VeinTheme.modText)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(VeinTheme.modText.opacity(0.18))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help("无需切分支，立即快进更新 \(branch.name)")
+                        .help(branch.isCurrent ? "拉取最新提交" : "无需切分支，立即快进更新 \(branch.name)")
+                    }
+
+                    if !branch.isRemote && branch.ahead > 0 {
+                        Button {
+                            appState.pushLocalBranch(branch)
+                        } label: {
+                            Text("\(branch.ahead)↑")
+                                .font(.system(size: 9.8 * fontScale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(VeinTheme.addText)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(VeinTheme.addText.opacity(0.18))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("推送 \(branch.name) 的 \(branch.ahead) 个提交到远程")
                     }
 
                     Button {
@@ -447,19 +465,36 @@ private struct SidebarBranchRow: View {
             appState.locateBranchInHistory(branch)
         }
         .contextMenu {
-            Button("在历史图谱中定位提交") {
-                appState.locateBranchInHistory(branch)
+            // 同步操作（拉取 / 推送直接收拢在分支右键菜单内，不再分离）
+            if !branch.isRemote {
+                if branch.isCurrent {
+                    Button("拉取 \(branch.name)\(branch.behind > 0 ? " (↓\(branch.behind))" : "")") {
+                        appState.pull()
+                    }
+                    Button("推送 \(branch.name)\(branch.ahead > 0 ? " (↑\(branch.ahead))" : "")") {
+                        appState.push(forceWithLease: false)
+                    }
+                    Button("安全强推 (--force-with-lease)…") {
+                        appState.pendingForcePush = true
+                    }
+                } else {
+                    Button("拉取 / 快进更新 \(branch.name)\(branch.behind > 0 ? " (↓\(branch.behind))" : "")") {
+                        appState.updateBranchFastForward(branch)
+                    }
+                    Button("推送 \(branch.name) 到远程\(branch.ahead > 0 ? " (↑\(branch.ahead))" : "")") {
+                        appState.pushLocalBranch(branch)
+                    }
+                }
+                Divider()
             }
+
             if !branch.isCurrent {
                 Button("切换到 \(branch.name)") {
                     appState.checkoutBranch(branch)
                 }
             }
-
-            if !branch.isRemote && !branch.isCurrent && branch.behind > 0 {
-                Button("快进更新 \(branch.name)（不切分支，↓\(branch.behind)）") {
-                    appState.updateBranchFastForward(branch)
-                }
+            Button("在历史图谱中定位提交") {
+                appState.locateBranchInHistory(branch)
             }
 
             Divider()
@@ -479,17 +514,21 @@ private struct SidebarBranchRow: View {
                 }
             }
 
-            Button("并入指定分支…") {
-                appState.openMergeIntoBranchSheet(source: branch)
-            }
-
             if !otherLocalBranches.isEmpty {
-                Menu("快速并入到…") {
+                Menu("并入指定分支") {
                     ForEach(otherLocalBranches) { target in
                         Button("并入 \(target.name)\(target.behind > 0 ? "（先更新 ↓\(target.behind)）" : "")") {
                             appState.openMergeIntoBranchSheet(source: branch, suggestedTarget: target)
                         }
                     }
+                    Divider()
+                    Button("自定义合并选项…") {
+                        appState.openMergeIntoBranchSheet(source: branch)
+                    }
+                }
+            } else {
+                Button("并入指定分支…") {
+                    appState.openMergeIntoBranchSheet(source: branch)
                 }
             }
 

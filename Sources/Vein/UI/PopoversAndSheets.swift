@@ -513,12 +513,30 @@ private struct BranchRowItem: View {
             }
         }
         .contextMenu {
+            if !branch.isRemote {
+                if branch.isCurrent {
+                    Button("拉取 \(branch.name)\(branch.behind > 0 ? " (↓\(branch.behind))" : "")") {
+                        appState.pull()
+                    }
+                    Button("推送 \(branch.name)\(branch.ahead > 0 ? " (↑\(branch.ahead))" : "")") {
+                        appState.push(forceWithLease: false)
+                    }
+                    Button("安全强推 (--force-with-lease)…") {
+                        appState.pendingForcePush = true
+                    }
+                } else {
+                    Button("拉取 / 快进更新 \(branch.name)\(branch.behind > 0 ? " (↓\(branch.behind))" : "")") {
+                        appState.updateBranchFastForward(branch)
+                    }
+                    Button("推送 \(branch.name) 到远程\(branch.ahead > 0 ? " (↑\(branch.ahead))" : "")") {
+                        appState.pushLocalBranch(branch)
+                    }
+                }
+                Divider()
+            }
             if !branch.isCurrent {
                 Button("切换到 \(branch.name)") { appState.checkoutBranch(branch) }
                 if !branch.isRemote && branch.behind > 0 {
-                    Button("快进更新 \(branch.name)（不切分支，↓\(branch.behind)）") {
-                        appState.updateBranchFastForward(branch)
-                    }
                     Button("先更新再合并到当前分支") {
                         appState.updateAndMergeIntoCurrent(branch)
                     }

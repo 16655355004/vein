@@ -1125,6 +1125,26 @@ final class AppState: ObservableObject, Identifiable {
         }
     }
 
+    /// 无需切换当前分支，直接推送任意本地分支到远程。
+    func pushLocalBranch(_ branch: BranchInfo) {
+        guard let repo = repository, !isSyncing else { return }
+        if branch.isCurrent {
+            push(forceWithLease: false)
+            return
+        }
+        isSyncing = true
+        Task {
+            defer { isSyncing = false }
+            do {
+                try await repo.pushLocalBranch(branch, forceWithLease: false)
+                refreshAll(includeCommits: true, silent: true)
+                showToast("已推送分支 \(branch.name) 到远程")
+            } catch {
+                showToast("推送 \(branch.name) 失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
     /// 先 fetch 并一键更新所有落后于远程的非当前本地分支。
     func updateAllBehindBranches() {
         guard let repo = repository, !isSyncing else { return }

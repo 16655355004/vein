@@ -1035,6 +1035,27 @@ actor GitRepository {
         _ = try await runner.run(args, in: rootURL)
     }
 
+    /// 无需切换当前分支，直接推送指定本地分支到远程。
+    func pushLocalBranch(_ branch: BranchInfo, forceWithLease: Bool = false) async throws {
+        guard !branch.isRemote else { return }
+        if branch.isCurrent {
+            try await push(branchName: branch.name, hasUpstream: branch.upstream != nil, forceWithLease: forceWithLease)
+            return
+        }
+        var args = ["push"]
+        if forceWithLease {
+            args.append("--force-with-lease")
+        }
+        if let upstream = branch.upstream, let slashIdx = upstream.firstIndex(of: "/") {
+            let remoteName = String(upstream[..<slashIdx])
+            let remoteBranch = String(upstream[upstream.index(after: slashIdx)...])
+            args.append(contentsOf: [remoteName, "\(branch.name):\(remoteBranch)"])
+        } else {
+            args.append(contentsOf: ["-u", "origin", branch.name])
+        }
+        _ = try await runner.run(args, in: rootURL)
+    }
+
     // MARK: - Conflict Resolution & In-Progress Operations
 
     func readConflictDocument(path: String) -> ConflictDocument? {
