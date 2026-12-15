@@ -117,7 +117,7 @@ struct RepoSwitcherPopover: View {
                 }
                 .padding(6)
             }
-            .frame(maxHeight: 260)
+            .frame(height: min(max(CGFloat(workspace.recentRepos.count) * 44 + 14, 96), 260))
 
             Rectangle().fill(VeinTheme.hairline).frame(height: 1)
 
@@ -197,7 +197,10 @@ struct BranchAndStashPopover: View {
                     ForEach(SectionTab.allCases, id: \.self) { tab in
                         let active = section == tab
                         Button {
-                            section = tab
+                            if section != tab {
+                                section = tab
+                                filter = ""
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 Text(tab.rawValue)
@@ -308,19 +311,20 @@ struct BranchAndStashPopover: View {
                     }
                     .padding(6)
                 }
-                .frame(maxHeight: 280)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if section == .stashes {
                 if appState.stashes.isEmpty {
                     VStack(spacing: 6) {
+                        Spacer()
                         Text("暂无贮藏")
                             .font(.system(size: 12.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
                         Text("按 ⌥⌘S 可临时贮藏当前改动")
                             .font(.system(size: 11))
                             .foregroundColor(VeinTheme.textMuted)
+                        Spacer()
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 4) {
@@ -363,20 +367,21 @@ struct BranchAndStashPopover: View {
                         }
                         .padding(6)
                     }
-                    .frame(maxHeight: 260)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 if filteredTags.isEmpty {
                     VStack(spacing: 6) {
+                        Spacer()
                         Text(appState.tags.isEmpty ? "暂无标签" : "未找到匹配的标签")
                             .font(.system(size: 12.2, weight: .medium))
                             .foregroundColor(VeinTheme.textSecondary)
                         Text("在「历史」页右键任意提交可快速创建标签")
                             .font(.system(size: 11))
                             .foregroundColor(VeinTheme.textMuted)
+                        Spacer()
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 4) {
@@ -409,16 +414,21 @@ struct BranchAndStashPopover: View {
                                 .padding(.vertical, 6.5)
                                 .background(VeinTheme.elevated.opacity(0.6))
                                 .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.isBranchPopoverOpen = false
+                                    appState.locateTagInHistory(tag)
+                                }
                                 .help(tag.message.isEmpty ? tag.name : tag.message)
                             }
                         }
                         .padding(6)
                     }
-                    .frame(maxHeight: 260)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
-        .frame(width: 345)
+        .frame(width: 356, height: 380)
         .background(VeinTheme.sidebar)
     }
 }
