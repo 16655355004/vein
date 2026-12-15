@@ -83,6 +83,34 @@ struct HistoryView: View {
                     .fill(VeinTheme.hairline)
                     .frame(height: 1)
 
+                if let refFilter = appState.historyRefFilter {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 10))
+                            .foregroundColor(VeinTheme.accent)
+                        Text("正在查看分支：\(refFilter)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(VeinTheme.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            appState.clearHistoryRefFilter()
+                        } label: {
+                            Text("返回全部分支")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(VeinTheme.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(VeinTheme.accent.opacity(0.10))
+
+                    Rectangle()
+                        .fill(VeinTheme.hairline)
+                        .frame(height: 1)
+                }
+
                 if appState.graphRows.isEmpty {
                     DiffPlaceholderView(
                         icon: "clock",
@@ -93,6 +121,7 @@ struct HistoryView: View {
                     NativeCommitGraphView(
                         rows: appState.graphRows,
                         selectedHash: appState.selectedCommit?.hash,
+                        scrollRequestID: appState.historyScrollRequestID,
                         onSelect: { commit in appState.selectCommit(commit) },
                         onCopySHA: { commit in appState.copyToClipboard(commit.hash, label: "已复制 \(commit.shortHash)") },
                         onCopySubject: { commit in appState.copyToClipboard(commit.subject, label: "已复制提交说明") },

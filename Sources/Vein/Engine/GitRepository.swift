@@ -260,11 +260,23 @@ actor GitRepository {
 
     // MARK: - Commit Log (Topological Order + Refs)
 
+    func resolveCommitHash(for ref: String) async -> String? {
+        let res = try? await runner.run(
+            ["rev-parse", "--verify", "\(ref)^{commit}"],
+            in: rootURL,
+            allowFailure: true
+        )
+        guard let res, res.exitCode == 0 else { return nil }
+        let hash = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return hash.isEmpty ? nil : hash
+    }
+
     func loadCommits(
         limit: Int = 500,
         search: String = "",
         scope: HistorySearchScope = .message,
-        allBranches: Bool = true
+        allBranches: Bool = true,
+        refFilter: String? = nil
     ) async throws -> [CommitSummary] {
         var args = [
             "log",
@@ -272,7 +284,9 @@ actor GitRepository {
             "-n", "\(limit)",
             "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cr%x1f%s%x1f%D%x1e"
         ]
-        if allBranches {
+        if let refFilter, !refFilter.isEmpty {
+            args.append(refFilter)
+        } else if allBranches {
             args.append("--all")
         }
         let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -6,6 +6,7 @@ import AppKit
 struct NativeCommitGraphView: NSViewRepresentable {
     let rows: [GraphRowLayout]
     let selectedHash: String?
+    let scrollRequestID: Int
     let onSelect: (CommitSummary) -> Void
     let onCopySHA: (CommitSummary) -> Void
     let onCopySubject: (CommitSummary) -> Void
@@ -50,7 +51,13 @@ struct NativeCommitGraphView: NSViewRepresentable {
 
         scrollView.documentView = tableView
         context.coordinator.tableView = tableView
-        context.coordinator.updateData(rows: rows, selectedHash: selectedHash)
+        context.coordinator.scrollView = scrollView
+        context.coordinator.updateData(
+            rows: rows,
+            selectedHash: selectedHash,
+            scrollRequestID: scrollRequestID,
+            isInitialAttach: true
+        )
         return scrollView
     }
 
@@ -58,34 +65,74 @@ struct NativeCommitGraphView: NSViewRepresentable {
         context.coordinator.parent = self
         scrollView.backgroundColor = VeinTheme.nsSidebar
         context.coordinator.tableView?.backgroundColor = VeinTheme.nsSidebar
-        context.coordinator.updateData(rows: rows, selectedHash: selectedHash)
+        context.coordinator.updateData(
+            rows: rows,
+            selectedHash: selectedHash,
+            scrollRequestID: scrollRequestID,
+            isInitialAttach: false
+        )
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var parent: NativeCommitGraphView
         weak var tableView: NSTableView?
+        weak var scrollView: NSScrollView?
         var rows: [GraphRowLayout] = []
         var selectedHash: String?
         private var lastFingerprint: Int = 0
+        private var lastHandledScrollRequestID: Int = 0
         private var contextCommit: CommitSummary?
 
         init(parent: NativeCommitGraphView) {
             self.parent = parent
         }
 
-        func updateData(rows: [GraphRowLayout], selectedHash: String?) {
+        func updateData(rows: [GraphRowLayout], selectedHash: String?, scrollRequestID: Int, isInitialAttach: Bool) {
             let newFingerprint = rows.count ^ (rows.first?.commit.hash.hashValue ?? 0) ^ (rows.last?.commit.hash.hashValue ?? 0)
             let dataChanged = newFingerprint != lastFingerprint || rows.count != self.rows.count
             let selChanged = selectedHash != self.selectedHash
+            let shouldScroll = (scrollRequestID > 0 && scrollRequestID != lastHandledScrollRequestID) || (isInitialAttach && scrollRequestID > 0)
 
             self.rows = rows
             self.selectedHash = selectedHash
             self.lastFingerprint = newFingerprint
+            if shouldScroll {
+                self.lastHandledScrollRequestID = scrollRequestID
+            }
 
             guard let tableView else { return }
             if dataChanged {
                 tableView.reloadData()
             } else if selChanged {
+                let visible = tableView.rows(in: tableView.visibleRect)
+                if visible.length > 0 {
+                    tableView.reloadData(
+                        forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+                        columnIndexes: IndexSet(integer: 0)
+                    )
+                }
+            }
+
+            if shouldScroll, let targetHash = selectedHash {
+                scrollToCommit(hash: targetHash)
+            }
+        }
+
+        private func scrollToCommit(hash: String) {
+            guard let rowIndex = rows.firstIndex(where: { $0.commit.hash == hash }) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let tableView = self.tableView, let scrollView = self.scrollView else { return }
+                guard rowIndex < tableView.numberOfRows else { return }
+                let rowRect = tableView.rect(ofRow: rowIndex)
+                let visibleHeight = scrollView.contentView.bounds.height
+                let maxY = max(0, tableView.bounds.height - visibleHeight)
+                let centeredY = min(max(0, rowRect.midY - visibleHeight * 0.42), maxY)
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.18
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: centeredY))
+                }
+                scrollView.reflectScrolledClipView(scrollView.contentView)
                 let visible = tableView.rows(in: tableView.visibleRect)
                 if visible.length > 0 {
                     tableView.reloadData(

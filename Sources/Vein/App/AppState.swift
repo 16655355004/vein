@@ -64,6 +64,9 @@ final class AppState: ObservableObject, Identifiable {
     // MARK: - History Selection & Diff
     @Published var historySearch: String = ""
     @Published var historySearchScope: HistorySearchScope = .message
+    @Published var historyRefFilter: String? = nil
+    @Published var selectedSidebarRefID: String? = nil
+    @Published var historyScrollRequestID: Int = 0
     @Published var commitLimit: Int = 600
     @Published var hasMoreCommits: Bool = false
     @Published var showAllBranches: Bool = true
@@ -223,6 +226,8 @@ final class AppState: ObservableObject, Identifiable {
         currentCommitDiff = nil
         historySearch = ""
         historySearchScope = .message
+        historyRefFilter = nil
+        selectedSidebarRefID = nil
         commitLimit = 600
         hasMoreCommits = false
         isAmend = false
@@ -321,8 +326,15 @@ final class AppState: ObservableObject, Identifiable {
         let search = historySearch
         let scope = historySearchScope
         let allBranches = showAllBranches
+        let refFilter = historyRefFilter
         do {
-            let loaded = try await repo.loadCommits(limit: limit + 1, search: search, scope: scope, allBranches: allBranches)
+            let loaded = try await repo.loadCommits(
+                limit: limit + 1,
+                search: search,
+                scope: scope,
+                allBranches: allBranches,
+                refFilter: refFilter
+            )
             try Task.checkCancellation()
             let hasMore = loaded.count > limit
             let trimmedLoaded = hasMore ? Array(loaded.prefix(limit)) : loaded
@@ -373,6 +385,85 @@ final class AppState: ObservableObject, Identifiable {
         if !historySearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Task { await reloadCommits(silent: true) }
         }
+    }
+
+    func clearHistoryRefFilter() {
+        guard historyRefFilter != nil else { return }
+        historyRefFilter = nil
+        Task { await reloadCommits(silent: true) }
+    }
+
+    /// 点击左侧任意本地/远程分支时，切换到历史图谱并自动定位滚动到该分支的最新提交记录。
+    func locateBranchInHistory(_ branch: BranchInfo) {
+        selectedSidebarRefID = branch.id
+        locateRefInHistory(ref: branch.fullName, displayName: branch.name, shortHashHint: branch.commitHash)
+    }
+
+    /// 点击左侧任意标签时，切换到历史图谱并自动定位滚动到该标签指向的提交记录。
+    func locateTagInHistory(_ tag: TagInfo) {
+        selectedSidebarRefID = "tag:\(tag.name)"
+        locateRefInHistory(ref: "refs/tags/\(tag.name)", displayName: tag.name, shortHashHint: tag.commitHash)
+    }
+
+    private func locateRefInHistory(ref: String, displayName: String, shortHashHint: String) {
+        guard let repo = repository else { return }
+        activeTab = .history
+
+        Task { [weak self] in
+            guard let self else { return }
+            let resolvedHash = await repo.resolveCommitHash(for: ref)
+
+            // 1. 优先在当前已加载的提交图谱中直接查找并滚动定位
+            let needsReloadAll = !self.historySearch.isEmpty || !self.showAllBranches || self.historyRefFilter != nil
+            if !needsReloadAll, let match = self.findCommit(fullHash: resolvedHash, shortHashHint: shortHashHint) {
+                self.selectCommit(match)
+                self.historyScrollRequestID += 1
+                return
+            }
+
+            // 2. 重置过滤条件并在全部分支图谱中查找（必要时扩大一次窗口至 1500 条）
+            self.historySearch = ""
+            self.showAllBranches = true
+            self.historyRefFilter = nil
+            await self.reloadCommits(silent: true)
+
+            if let match = self.findCommit(fullHash: resolvedHash, shortHashHint: shortHashHint) {
+                self.selectCommit(match)
+                self.historyScrollRequestID += 1
+                return
+            }
+
+            if self.hasMoreCommits && self.commitLimit < 1500 {
+                self.commitLimit = 1500
+                await self.reloadCommits(silent: true)
+                if let match = self.findCommit(fullHash: resolvedHash, shortHashHint: shortHashHint) {
+                    self.selectCommit(match)
+                    self.historyScrollRequestID += 1
+                    return
+                }
+            }
+
+            // 3. 若该分支非常古老（超出全分支前 1500 条），自动切换为该分支专属历史流，保证必能定位
+            self.historyRefFilter = displayName
+            await self.reloadCommits(silent: true)
+            if let first = self.commits.first {
+                self.selectCommit(first)
+                self.historyScrollRequestID += 1
+            } else {
+                self.showToast("未找到 \(displayName) 对应的提交记录", isError: true)
+            }
+        }
+    }
+
+    private func findCommit(fullHash: String?, shortHashHint: String) -> CommitSummary? {
+        if let fullHash, let exact = commits.first(where: { $0.hash == fullHash }) {
+            return exact
+        }
+        if !shortHashHint.isEmpty,
+           let prefixMatch = commits.first(where: { $0.hash.hasPrefix(shortHashHint) || $0.shortHash == shortHashHint }) {
+            return prefixMatch
+        }
+        return nil
     }
 
     // MARK: - Working File Selection & Diff Loading

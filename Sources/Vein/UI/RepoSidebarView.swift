@@ -358,16 +358,20 @@ private struct SidebarBranchRow: View {
         appState.branches.filter { !$0.isRemote && $0.name != branch.name }
     }
 
+    private var isSidebarSelected: Bool {
+        appState.selectedSidebarRefID == branch.id && appState.activeTab == .history
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: branch.isCurrent ? "checkmark" : "arrow.triangle.branch")
                 .font(.system(size: 9.8, weight: branch.isCurrent ? .bold : .medium))
-                .foregroundColor(branch.isCurrent ? VeinTheme.accent : VeinTheme.textMuted)
+                .foregroundColor(branch.isCurrent ? VeinTheme.accent : (isSidebarSelected ? VeinTheme.accent : VeinTheme.textMuted))
                 .frame(width: 13)
 
             Text(displayName)
-                .font(.system(size: 11.6, weight: branch.isCurrent ? .semibold : .regular))
-                .foregroundColor(branch.isCurrent ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .font(.system(size: 11.6, weight: (branch.isCurrent || isSidebarSelected) ? .semibold : .regular))
+                .foregroundColor((branch.isCurrent || isSidebarSelected) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -426,7 +430,7 @@ private struct SidebarBranchRow: View {
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(branch.isCurrent ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
+                .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : (branch.isCurrent ? VeinTheme.selectedRow.opacity(0.45) : Color.clear)))
         )
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
@@ -436,7 +440,13 @@ private struct SidebarBranchRow: View {
                 appState.checkoutBranch(branch)
             }
         }
+        .onTapGesture(count: 1) {
+            appState.locateBranchInHistory(branch)
+        }
         .contextMenu {
+            Button("在历史图谱中定位提交") {
+                appState.locateBranchInHistory(branch)
+            }
             if !branch.isCurrent {
                 Button("切换到 \(branch.name)") {
                     appState.checkoutBranch(branch)
@@ -509,6 +519,10 @@ private struct SidebarTagRow: View {
     let tag: TagInfo
     @State private var isHovered = false
 
+    private var isSidebarSelected: Bool {
+        appState.selectedSidebarRefID == "tag:\(tag.name)" && appState.activeTab == .history
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "tag")
@@ -516,8 +530,8 @@ private struct SidebarTagRow: View {
                 .foregroundColor(VeinTheme.modText)
                 .frame(width: 13)
             Text(tag.name)
-                .font(.system(size: 11.4, design: .monospaced))
-                .foregroundColor(VeinTheme.textSecondary)
+                .font(.system(size: 11.4, weight: isSidebarSelected ? .semibold : .regular, design: .monospaced))
+                .foregroundColor(isSidebarSelected ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
             Spacer()
             Text(tag.commitHash)
@@ -528,12 +542,16 @@ private struct SidebarTagRow: View {
         .frame(height: 25)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isHovered ? VeinTheme.hover : Color.clear)
+                .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
         )
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .onTapGesture {
+            appState.locateTagInHistory(tag)
+        }
         .contextMenu {
+            Button("在历史图谱中定位提交") { appState.locateTagInHistory(tag) }
             Button("推送标签到 origin") { appState.pushTag(tag) }
             Button("复制标签名") { appState.copyToClipboard(tag.name, label: "已复制标签名") }
             Divider()
