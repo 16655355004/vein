@@ -753,7 +753,7 @@ private struct HeaderIconButton: View {
     }
 }
 
-// MARK: - Window Drag Helper for Custom Header
+// MARK: - Window Drag & Double-Click Fill/Restore Helper for Custom Header
 
 private struct WindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
@@ -763,7 +763,104 @@ private struct WindowDragRegion: NSViewRepresentable {
 }
 
 private final class DraggableNSView: NSView {
+    private static var savedFramesByWindowNumber: [Int: NSRect] = [:]
+    private var doubleClickMonitor: Any?
+
     override var mouseDownCanMoveWindow: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeMonitor()
+        guard window != nil else { return }
+
+        // 拦截整个 44pt 顶栏空白区域（包括系统 28pt 透明标题栏覆盖区）的双击事件，
+        // 实现平滑铺满桌面（非独立全屏空间）及再次双击恢复原尺寸。
+        doubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self,
+                  event.clickCount == 2,
+                  let win = self.window,
+                  event.window === win,
+                  let contentView = win.contentView else {
+                return event
+            }
+
+            let ptInSelf = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(ptInSelf), ptInSelf.x > 70 else {
+                return event
+            }
+
+            let ptInContent = contentView.convert(event.locationInWindow, from: nil)
+            if contentView.hitTest(ptInContent) === self {
+                Self.toggleWindowFill(win)
+                return nil
+            }
+            return event
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            removeMonitor()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    deinit {
+        removeMonitor()
+    }
+
+    private func removeMonitor() {
+        if let monitor = doubleClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            doubleClickMonitor = nil
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let win = window else {
+            super.mouseDown(with: event)
+            return
+        }
+        if event.clickCount == 2 {
+            Self.toggleWindowFill(win)
+            return
+        }
+        win.performDrag(with: event)
+    }
+
+    private static func toggleWindowFill(_ window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen),
+              let screen = window.screen ?? NSScreen.main else { return }
+
+        let visible = screen.visibleFrame
+        let current = window.frame
+        let tol: CGFloat = 6
+        let isAlreadyFilled =
+            abs(current.minX - visible.minX) <= tol &&
+            abs(current.maxX - visible.maxX) <= tol &&
+            abs(current.minY - visible.minY) <= tol &&
+            abs(current.maxY - visible.maxY) <= tol
+
+        if isAlreadyFilled {
+            let restoreFrame: NSRect
+            if let saved = savedFramesByWindowNumber.removeValue(forKey: window.windowNumber) {
+                restoreFrame = saved
+            } else {
+                let w = min(1280, visible.width * 0.85)
+                let h = min(800, visible.height * 0.85)
+                restoreFrame = NSRect(
+                    x: visible.midX - w / 2,
+                    y: visible.midY - h / 2,
+                    width: w,
+                    height: h
+                )
+            }
+            window.setFrame(restoreFrame, display: true, animate: true)
+        } else {
+            savedFramesByWindowNumber[window.windowNumber] = current
+            window.setFrame(visible, display: true, animate: true)
+        }
+    }
 }
 
 // MARK: - Minimalist Welcome Empty State
