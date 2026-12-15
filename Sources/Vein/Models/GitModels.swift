@@ -171,6 +171,99 @@ struct MergeBranchRequest: Identifiable, Equatable {
     let suggestedTarget: BranchInfo?
 }
 
+// MARK: - Live Branch & Sync Operation Feedback
+
+enum BranchOperationKind: Equatable {
+    case fetch
+    case pull
+    case fastForward
+    case push
+    case forcePush
+    case merge
+    case rebase
+    case checkout
+    case batchUpdate
+
+    var shortStatusText: String {
+        switch self {
+        case .fetch: return "获取中"
+        case .pull: return "拉取中"
+        case .fastForward: return "更新中"
+        case .push: return "推送中"
+        case .forcePush: return "强推中"
+        case .merge: return "合并中"
+        case .rebase: return "变基中"
+        case .checkout: return "切换中"
+        case .batchUpdate: return "更新中"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .fetch: return "arrow.clockwise"
+        case .pull, .fastForward, .batchUpdate: return "arrow.down"
+        case .push, .forcePush: return "arrow.up"
+        case .merge: return "arrow.triangle.merge"
+        case .rebase: return "arrow.triangle.swap"
+        case .checkout: return "arrow.triangle.branch"
+        }
+    }
+}
+
+struct ActiveGitOperation: Identifiable, Equatable {
+    let id: UUID
+    let kind: BranchOperationKind
+    var title: String
+    var detail: String?
+    var involvedBranchNames: Set<String>
+    var sourceBranchName: String?
+    var targetBranchName: String?
+    let startedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        kind: BranchOperationKind,
+        title: String,
+        detail: String? = nil,
+        involvedBranchNames: Set<String> = [],
+        sourceBranchName: String? = nil,
+        targetBranchName: String? = nil,
+        startedAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.involvedBranchNames = involvedBranchNames
+        self.sourceBranchName = sourceBranchName
+        self.targetBranchName = targetBranchName
+        self.startedAt = startedAt
+    }
+
+    func involves(branch: BranchInfo) -> Bool {
+        if involvedBranchNames.contains(branch.name) {
+            return true
+        }
+        return false
+    }
+
+    func roleBadge(for branch: BranchInfo) -> String {
+        if kind == .merge {
+            if let src = sourceBranchName, let dst = targetBranchName, src != dst {
+                if branch.name == src { return "并出中" }
+                if branch.name == dst { return "合入中" }
+            }
+        }
+        return kind.shortStatusText
+    }
+}
+
+struct BranchCompletionFeedback: Equatable {
+    let id = UUID()
+    let isSuccess: Bool
+    let label: String
+}
+
 // MARK: - Repository Metadata
 
 struct RepositoryInfo: Identifiable, Hashable, Codable {

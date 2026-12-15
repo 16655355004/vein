@@ -87,7 +87,19 @@ struct RepoSidebarView: View {
                         isExpanded: $expandBranches
                     ) {
                         HStack(spacing: 4) {
-                            if behindOtherLocalCount > 0 {
+                            if appState.activeOperation?.kind == .batchUpdate {
+                                HStack(spacing: 4) {
+                                    VeinSpinnerRing(color: VeinTheme.modText, size: 9.5, lineWidth: 1.5)
+                                    Text("更新中")
+                                        .font(.system(size: 9.2, weight: .semibold))
+                                }
+                                .foregroundColor(VeinTheme.modText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(VeinTheme.modText.opacity(0.14))
+                                .clipShape(Capsule())
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                            } else if behindOtherLocalCount > 0 {
                                 Button {
                                     appState.updateAllBehindBranches()
                                 } label: {
@@ -104,6 +116,7 @@ struct RepoSidebarView: View {
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(appState.isBranchOperationRunning)
                                 .help("不切分支，一键快进更新所有落后的本地分支")
                             }
 
@@ -137,12 +150,19 @@ struct RepoSidebarView: View {
                         Button {
                             appState.fetch()
                         } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 9.8, weight: .medium))
-                                .foregroundColor(VeinTheme.textMuted)
-                                .frame(width: 18, height: 18)
+                            Group {
+                                if appState.activeOperation?.kind == .fetch {
+                                    VeinSpinnerRing(color: VeinTheme.accent, size: 10.5, lineWidth: 1.5)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 9.8, weight: .medium))
+                                        .foregroundColor(VeinTheme.textMuted)
+                                }
+                            }
+                            .frame(width: 18, height: 18)
                         }
                         .buttonStyle(.plain)
+                        .disabled(appState.isSyncing)
                         .help("获取所有远程更新 (⌘R)")
                     }
 
@@ -365,23 +385,64 @@ private struct SidebarBranchRow: View {
         appState.selectedSidebarRefID == branch.id && appState.activeTab == .history
     }
 
+    private var activeOperationForBranch: ActiveGitOperation? {
+        guard let op = appState.activeOperation else { return nil }
+        return op.involves(branch: branch) ? op : nil
+    }
+
+    private var completionFeedbackForBranch: BranchCompletionFeedback? {
+        appState.recentBranchFeedback[branch.name]
+    }
+
     var body: some View {
+        let activeOp = activeOperationForBranch
+        let completionFeedback = activeOp == nil ? completionFeedbackForBranch : nil
+
         HStack(spacing: 6) {
-            Image(systemName: branch.isCurrent ? "checkmark" : "arrow.triangle.branch")
-                .font(.system(size: 9.8, weight: branch.isCurrent ? .bold : .medium))
-                .foregroundColor(branch.isCurrent ? VeinTheme.accent : (isSidebarSelected ? VeinTheme.accent : VeinTheme.textMuted))
-                .frame(width: 13)
+            Group {
+                if let activeOp {
+                    VeinSpinnerRing(
+                        color: activeOp.kind.tintColor,
+                        size: 11.5 * fontScale,
+                        lineWidth: 1.7
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.75)))
+                } else if let feedback = completionFeedback {
+                    Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 10.5 * fontScale, weight: .semibold))
+                        .foregroundColor(feedback.isSuccess ? VeinTheme.addText : VeinTheme.delText)
+                        .transition(.opacity.combined(with: .scale(scale: 0.75)))
+                } else {
+                    Image(systemName: branch.isCurrent ? "checkmark" : "arrow.triangle.branch")
+                        .font(.system(size: 9.8, weight: branch.isCurrent ? .bold : .medium))
+                        .foregroundColor(branch.isCurrent ? VeinTheme.accent : (isSidebarSelected ? VeinTheme.accent : VeinTheme.textMuted))
+                }
+            }
+            .frame(width: 14, height: 14)
 
             Text(displayName)
-                .font(.system(size: 11.6 * fontScale, weight: (branch.isCurrent || isSidebarSelected) ? .semibold : .regular))
-                .foregroundColor((branch.isCurrent || isSidebarSelected) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .font(.system(size: 11.6 * fontScale, weight: (branch.isCurrent || isSidebarSelected || activeOp != nil) ? .semibold : .regular))
+                .foregroundColor((branch.isCurrent || isSidebarSelected || activeOp != nil) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             Spacer(minLength: 4)
 
-            // 悬停快捷操作（同步更新/推送 + 并入指定分支）
-            if isHovered {
+            // 实时动画状态 / 完成反馈 / 悬停快捷操作
+            if let activeOp {
+                BranchActivityPill(
+                    kind: activeOp.kind,
+                    label: activeOp.roleBadge(for: branch),
+                    fontScale: fontScale
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if let feedback = completionFeedback {
+                BranchCompletionPill(
+                    feedback: feedback,
+                    fontScale: fontScale
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if isHovered {
                 HStack(spacing: 3) {
                     if !branch.isRemote && branch.behind > 0 {
                         Button {
@@ -400,6 +461,7 @@ private struct SidebarBranchRow: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(appState.isBranchOperationRunning)
                         .help(branch.isCurrent ? "拉取最新提交" : "无需切分支，立即快进更新 \(branch.name)")
                     }
 
@@ -416,6 +478,7 @@ private struct SidebarBranchRow: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(appState.isBranchOperationRunning)
                         .help("推送 \(branch.name) 的 \(branch.ahead) 个提交到远程")
                     }
 
@@ -430,6 +493,7 @@ private struct SidebarBranchRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(appState.isBranchOperationRunning)
                     .help("将 \(branch.name) 并入指定分支…")
                 }
             } else if !branch.isRemote && (branch.ahead > 0 || branch.behind > 0) {
@@ -449,12 +513,26 @@ private struct SidebarBranchRow: View {
         .padding(.leading, 12 + indent)
         .padding(.trailing, 8)
         .frame(height: ceil(26 * fontScale))
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : (branch.isCurrent ? VeinTheme.selectedRow.opacity(0.45) : Color.clear)))
-        )
+        .background {
+            if let activeOp {
+                OperationShimmerBackground(color: activeOp.kind.tintColor, cornerRadius: 6)
+            } else if let feedback = completionFeedback {
+                let color = feedback.isSuccess ? VeinTheme.addText : VeinTheme.delText
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(color.opacity(0.28), lineWidth: 1)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSidebarSelected ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : (branch.isCurrent ? VeinTheme.selectedRow.opacity(0.45) : Color.clear)))
+            }
+        }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
+        .animation(.easeInOut(duration: 0.2), value: activeOp?.id)
+        .animation(.easeInOut(duration: 0.2), value: completionFeedback?.id)
         .onHover { isHovered = $0 }
         .onTapGesture(count: 2) {
             if !branch.isCurrent {
@@ -703,15 +781,14 @@ struct MergeIntoBranchSheet: View {
                     }
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
+                    .disabled(appState.isMergingBranches)
                 }
 
-                HStack {
-                    Spacer()
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(VeinTheme.accent)
-                    Spacer()
-                }
+                AnimatedMergeFlowConnector(
+                    isActive: appState.isMergingBranches,
+                    statusText: appState.activeOperation?.title
+                )
+                .animation(.spring(response: 0.28, dampingFraction: 0.84), value: appState.isMergingBranches)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("目标分支（接收合并的本地分支）")
@@ -724,12 +801,16 @@ struct MergeIntoBranchSheet: View {
                     }
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
+                    .disabled(appState.isMergingBranches)
                 }
             }
             .padding(12)
             .background(VeinTheme.canvas)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(appState.isMergingBranches ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
+            )
 
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("合并前先拉取并快进更新相关分支", isOn: $updateTargetFirst)
@@ -749,6 +830,8 @@ struct MergeIntoBranchSheet: View {
                         .font(.system(size: 11.8))
                 }
             }
+            .disabled(appState.isMergingBranches)
+            .opacity(appState.isMergingBranches ? 0.65 : 1)
 
             if needsCleanWorktreeWarning {
                 HStack(spacing: 6) {
@@ -766,14 +849,6 @@ struct MergeIntoBranchSheet: View {
             }
 
             HStack {
-                if appState.isMergingBranches {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("正在更新并合并…")
-                            .font(.system(size: 11.2))
-                            .foregroundColor(VeinTheme.textSecondary)
-                    }
-                }
                 Spacer()
                 Button("取消") {
                     appState.mergeBranchRequest = nil
@@ -781,7 +856,7 @@ struct MergeIntoBranchSheet: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(appState.isMergingBranches)
 
-                Button("执行合并") {
+                Button {
                     guard let src = selectedSource, let dst = selectedTarget else { return }
                     appState.executeMergeBranch(
                         source: src,
@@ -790,7 +865,27 @@ struct MergeIntoBranchSheet: View {
                         pushTargetAfter: pushTargetAfter,
                         returnToOriginalBranch: returnToOriginalBranch
                     )
+                } label: {
+                    HStack(spacing: 6) {
+                        if appState.isMergingBranches {
+                            VeinSpinnerRing(color: .white, size: 11.5, lineWidth: 1.7)
+                            Text("合并中…")
+                        } else {
+                            Text("执行合并")
+                        }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(
+                        (selectedSource == nil || selectedTarget == nil)
+                            ? VeinTheme.accent.opacity(0.35)
+                            : VeinTheme.accent
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 .keyboardShortcut(.return, modifiers: [])
                 .disabled(selectedSource == nil || selectedTarget == nil || appState.isMergingBranches)
             }

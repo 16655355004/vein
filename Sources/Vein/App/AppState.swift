@@ -99,9 +99,15 @@ final class AppState: ObservableObject, Identifiable {
     @Published var pendingHardResetCommit: CommitSummary? = nil
     @Published var pendingForcePush: Bool = false
     @Published var isSyncing: Bool = false
+    @Published var activeOperation: ActiveGitOperation? = nil
+    @Published var recentBranchFeedback: [String: BranchCompletionFeedback] = [:]
     @Published var isLoadingStatus: Bool = false
     @Published var isLoadingCommits: Bool = false
     @Published var toast: ToastMessage?
+
+    var isBranchOperationRunning: Bool {
+        activeOperation != nil || isSyncing || isMergingBranches
+    }
 
     // MARK: - Internals
     private var repository: GitRepository?
@@ -112,6 +118,7 @@ final class AppState: ObservableObject, Identifiable {
     private var commitDiffTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var branchFeedbackTask: Task<Void, Never>?
 
     private static let diffModeKey = "com.vein.diffDisplayMode"
     private static let autoPushKey = "com.vein.autoPushAfterCommit"
@@ -140,6 +147,7 @@ final class AppState: ObservableObject, Identifiable {
         commitDiffTask?.cancel()
         searchTask?.cancel()
         toastTask?.cancel()
+        branchFeedbackTask?.cancel()
     }
 
     private func loadPreferences() {
@@ -744,12 +752,31 @@ final class AppState: ObservableObject, Identifiable {
                         return
                     }
                     self.isSyncing = true
-                    defer { self.isSyncing = false }
+                    let op = beginOperation(
+                        kind: .push,
+                        title: "正在推送 \(branchName) 到远程…",
+                        involvedBranchNames: branchName.isEmpty ? [] : [branchName],
+                        sourceBranchName: branchName
+                    )
                     do {
                         try await repo.push(branchName: branchName, hasUpstream: hasUpstream)
                         refreshAll(includeCommits: true, silent: true)
+                        await finishOperation(
+                            op,
+                            isSuccess: true,
+                            feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                            feedbackLabel: "已推送"
+                        )
+                        self.isSyncing = false
                         showToast(amend ? "已修订并推送到 \(branchName)" : "已提交并推送到 \(branchName)")
                     } catch {
+                        await finishOperation(
+                            op,
+                            isSuccess: false,
+                            feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                            feedbackLabel: "推送失败"
+                        )
+                        self.isSyncing = false
                         showToast("提交成功，但推送失败：\(error.localizedDescription)", isError: true)
                     }
                 } else {
@@ -874,13 +901,19 @@ final class AppState: ObservableObject, Identifiable {
     func fetch() {
         guard let repo = repository, !isSyncing else { return }
         isSyncing = true
+        let op = beginOperation(
+            kind: .fetch,
+            title: "正在获取远程更新…"
+        )
         Task {
             defer { isSyncing = false }
             do {
                 try await repo.fetch()
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true)
                 showToast("已获取远程更新")
             } catch {
+                await finishOperation(op, isSuccess: false)
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -889,15 +922,34 @@ final class AppState: ObservableObject, Identifiable {
     func pull(strategy: PullStrategy? = nil) {
         guard let repo = repository, !isSyncing else { return }
         let chosen = strategy ?? pullStrategy
+        let branchName = status.branchName
         isSyncing = true
+        let op = beginOperation(
+            kind: .pull,
+            title: branchName.isEmpty ? "正在拉取最新代码…" : "正在拉取 \(branchName)（\(chosen.shortLabel)）…",
+            involvedBranchNames: branchName.isEmpty ? [] : [branchName],
+            targetBranchName: branchName.isEmpty ? nil : branchName
+        )
         Task {
             defer { isSyncing = false }
             do {
                 try await repo.pull(strategy: chosen)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(
+                    op,
+                    isSuccess: true,
+                    feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                    feedbackLabel: "已更新"
+                )
                 showToast("已拉取最新代码（\(chosen.shortLabel)）")
             } catch {
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(
+                    op,
+                    isSuccess: false,
+                    feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                    feedbackLabel: "拉取失败"
+                )
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -908,13 +960,31 @@ final class AppState: ObservableObject, Identifiable {
         let branchName = status.branchName
         let hasUpstream = status.upstream != nil
         isSyncing = true
+        let op = beginOperation(
+            kind: forceWithLease ? .forcePush : .push,
+            title: forceWithLease ? "正在安全强推 \(branchName)…" : "正在推送 \(branchName) 到远程…",
+            involvedBranchNames: branchName.isEmpty ? [] : [branchName],
+            sourceBranchName: branchName.isEmpty ? nil : branchName
+        )
         Task {
             defer { isSyncing = false }
             do {
                 try await repo.push(branchName: branchName, hasUpstream: hasUpstream, forceWithLease: forceWithLease)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(
+                    op,
+                    isSuccess: true,
+                    feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                    feedbackLabel: "已推送"
+                )
                 showToast(forceWithLease ? "已安全强推分支 \(branchName)" : "已推送分支 \(branchName)")
             } catch {
+                await finishOperation(
+                    op,
+                    isSuccess: false,
+                    feedbackBranches: branchName.isEmpty ? [] : [branchName],
+                    feedbackLabel: "推送失败"
+                )
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -1035,14 +1105,22 @@ final class AppState: ObservableObject, Identifiable {
     // MARK: - Branches & Stashes & Commit Actions
 
     func checkoutBranch(_ branch: BranchInfo) {
-        guard let repo = repository else { return }
+        guard let repo = repository, !isBranchOperationRunning else { return }
         isBranchPopoverOpen = false
+        let op = beginOperation(
+            kind: .checkout,
+            title: "正在切换到分支 \(branch.name)…",
+            involvedBranchNames: [branch.name],
+            targetBranchName: branch.name
+        )
         Task {
             do {
                 try await repo.checkout(branch: branch)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: [branch.name], feedbackLabel: "已切换")
                 showToast("已切换到分支 \(branch.name)")
             } catch {
+                await finishOperation(op, isSuccess: false, feedbackBranches: [branch.name], feedbackLabel: "切换失败")
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -1079,30 +1157,54 @@ final class AppState: ObservableObject, Identifiable {
     }
 
     func mergeBranch(_ branch: BranchInfo) {
-        guard let repo = repository else { return }
+        guard let repo = repository, !isBranchOperationRunning else { return }
         isBranchPopoverOpen = false
+        let currentName = status.branchName
+        var involved: Set<String> = [branch.name]
+        if !currentName.isEmpty { involved.insert(currentName) }
+        let op = beginOperation(
+            kind: .merge,
+            title: currentName.isEmpty ? "正在合并分支 \(branch.name)…" : "正在将 \(branch.name) 合并到 \(currentName)…",
+            involvedBranchNames: involved,
+            sourceBranchName: branch.name,
+            targetBranchName: currentName.isEmpty ? nil : currentName
+        )
         Task {
             do {
                 try await repo.merge(branchName: branch.name)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: involved, feedbackLabel: "已合并")
                 showToast("已合并分支 \(branch.name)")
             } catch {
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: false, feedbackBranches: involved, feedbackLabel: "合并失败")
                 showToast(error.localizedDescription, isError: true)
             }
         }
     }
 
     func rebaseBranch(_ branch: BranchInfo) {
-        guard let repo = repository else { return }
+        guard let repo = repository, !isBranchOperationRunning else { return }
         isBranchPopoverOpen = false
+        let currentName = status.branchName
+        var involved: Set<String> = [branch.name]
+        if !currentName.isEmpty { involved.insert(currentName) }
+        let op = beginOperation(
+            kind: .rebase,
+            title: currentName.isEmpty ? "正在变基到 \(branch.name)…" : "正在将 \(currentName) 变基到 \(branch.name)…",
+            involvedBranchNames: involved,
+            sourceBranchName: currentName.isEmpty ? nil : currentName,
+            targetBranchName: branch.name
+        )
         Task {
             do {
                 try await repo.rebase(onto: branch.name)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: involved, feedbackLabel: "已变基")
                 showToast("已变基到分支 \(branch.name)")
             } catch {
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: false, feedbackBranches: involved, feedbackLabel: "变基失败")
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -1112,14 +1214,22 @@ final class AppState: ObservableObject, Identifiable {
     func updateBranchFastForward(_ branch: BranchInfo) {
         guard let repo = repository, !isSyncing else { return }
         isSyncing = true
+        let op = beginOperation(
+            kind: .fastForward,
+            title: "正在拉取并快进更新 \(branch.name)…",
+            involvedBranchNames: [branch.name],
+            targetBranchName: branch.name
+        )
         Task {
             defer { isSyncing = false }
             do {
                 try await repo.fastForwardUpdateBranch(branch)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: [branch.name], feedbackLabel: "已更新")
                 showToast("已快进更新分支 \(branch.name)")
             } catch {
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: false, feedbackBranches: [branch.name], feedbackLabel: "更新失败")
                 showToast("更新 \(branch.name) 失败：\(error.localizedDescription)", isError: true)
             }
         }
@@ -1133,13 +1243,21 @@ final class AppState: ObservableObject, Identifiable {
             return
         }
         isSyncing = true
+        let op = beginOperation(
+            kind: .push,
+            title: "正在推送 \(branch.name) 到远程…",
+            involvedBranchNames: [branch.name],
+            sourceBranchName: branch.name
+        )
         Task {
             defer { isSyncing = false }
             do {
                 try await repo.pushLocalBranch(branch, forceWithLease: false)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: [branch.name], feedbackLabel: "已推送")
                 showToast("已推送分支 \(branch.name) 到远程")
             } catch {
+                await finishOperation(op, isSuccess: false, feedbackBranches: [branch.name], feedbackLabel: "推送失败")
                 showToast("推送 \(branch.name) 失败：\(error.localizedDescription)", isError: true)
             }
         }
@@ -1149,6 +1267,12 @@ final class AppState: ObservableObject, Identifiable {
     func updateAllBehindBranches() {
         guard let repo = repository, !isSyncing else { return }
         isSyncing = true
+        let initialBehind = Set(branches.filter { !$0.isRemote && !$0.isCurrent && $0.behind > 0 }.map(\.name))
+        let op = beginOperation(
+            kind: .batchUpdate,
+            title: "正在获取远程并更新落后分支…",
+            involvedBranchNames: initialBehind
+        )
         Task {
             defer { isSyncing = false }
             do {
@@ -1157,7 +1281,12 @@ final class AppState: ObservableObject, Identifiable {
                 let behindLocals = latestBranches.filter { !$0.isRemote && !$0.isCurrent && $0.behind > 0 }
                 var updatedNames: [String] = []
                 var failedNames: [String] = []
-                for b in behindLocals {
+                for (index, b) in behindLocals.enumerated() {
+                    updateOperation(
+                        op.id,
+                        title: "正在快进更新 \(b.name)（\(index + 1)/\(behindLocals.count)）…",
+                        involvedBranchNames: [b.name]
+                    )
                     do {
                         try await repo.fastForwardUpdateBranch(b)
                         updatedNames.append(b.name)
@@ -1166,6 +1295,15 @@ final class AppState: ObservableObject, Identifiable {
                     }
                 }
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(
+                    op,
+                    isSuccess: failedNames.isEmpty,
+                    feedbackBranches: Set(updatedNames),
+                    feedbackLabel: "已更新"
+                )
+                if !failedNames.isEmpty {
+                    flashBranchFeedback(for: Set(failedNames), isSuccess: false, label: "更新失败")
+                }
                 if !updatedNames.isEmpty && failedNames.isEmpty {
                     showToast("已更新 \(updatedNames.count) 个分支：\(updatedNames.joined(separator: "、"))")
                 } else if !updatedNames.isEmpty {
@@ -1176,6 +1314,7 @@ final class AppState: ObservableObject, Identifiable {
                     showToast("所有其他本地分支已是最新")
                 }
             } catch {
+                await finishOperation(op, isSuccess: false)
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -1192,6 +1331,16 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = repository, !isSyncing else { return }
         isBranchPopoverOpen = false
         isSyncing = true
+        let currentName = status.branchName
+        var involved: Set<String> = [branch.name]
+        if !currentName.isEmpty { involved.insert(currentName) }
+        let op = beginOperation(
+            kind: .merge,
+            title: "正在更新 \(branch.name)…",
+            involvedBranchNames: involved,
+            sourceBranchName: branch.name,
+            targetBranchName: currentName.isEmpty ? nil : currentName
+        )
         Task {
             defer { isSyncing = false }
             do {
@@ -1200,11 +1349,14 @@ final class AppState: ObservableObject, Identifiable {
                 } else {
                     try await repo.fetch()
                 }
+                updateOperation(op.id, title: "正在将 \(branch.name) 合并到 \(currentName)…")
                 try await repo.merge(branchName: branch.name)
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: true, feedbackBranches: involved, feedbackLabel: "已合并")
                 showToast("已更新 \(branch.name) 并合并到当前分支")
             } catch {
                 refreshAll(includeCommits: true, silent: true)
+                await finishOperation(op, isSuccess: false, feedbackBranches: involved, feedbackLabel: "合并失败")
                 showToast(error.localizedDescription, isError: true)
             }
         }
@@ -1221,8 +1373,18 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = repository, !isMergingBranches else { return }
         let originalBranch = status.branchName
         isMergingBranches = true
-        Task {
-            defer { isMergingBranches = false }
+        let involved: Set<String> = [source.name, target.name]
+        let op = beginOperation(
+            kind: .merge,
+            title: "正在准备将 \(source.name) 并入 \(target.name)…",
+            involvedBranchNames: involved,
+            sourceBranchName: source.name,
+            targetBranchName: target.name
+        )
+        let opID = op.id
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isMergingBranches = false }
             do {
                 let summary = try await repo.mergeBranch(
                     source: source,
@@ -1230,15 +1392,22 @@ final class AppState: ObservableObject, Identifiable {
                     updateTargetFirst: updateTargetFirst,
                     pushTargetAfter: pushTargetAfter,
                     returnToOriginalBranch: returnToOriginalBranch,
-                    originalBranchName: originalBranch
+                    originalBranchName: originalBranch,
+                    onProgress: { [weak state = self] stepText in
+                        Task { @MainActor [weak state] in
+                            state?.updateOperation(opID, title: stepText)
+                        }
+                    }
                 )
-                mergeBranchRequest = nil
-                refreshAll(includeCommits: true, silent: true)
-                showToast(summary)
+                self.refreshAll(includeCommits: true, silent: true)
+                await self.finishOperation(op, isSuccess: true, feedbackBranches: involved, feedbackLabel: "已并入")
+                self.mergeBranchRequest = nil
+                self.showToast(summary)
             } catch {
-                mergeBranchRequest = nil
-                refreshAll(includeCommits: true, silent: true)
-                showToast(error.localizedDescription, isError: true)
+                self.refreshAll(includeCommits: true, silent: true)
+                await self.finishOperation(op, isSuccess: false, feedbackBranches: involved, feedbackLabel: "合并失败")
+                self.mergeBranchRequest = nil
+                self.showToast(error.localizedDescription, isError: true)
             }
         }
     }
@@ -1467,7 +1636,95 @@ final class AppState: ObservableObject, Identifiable {
         }
     }
 
-    // MARK: - Toast
+    // MARK: - Live Operation Feedback & Toast
+
+    @discardableResult
+    private func beginOperation(
+        kind: BranchOperationKind,
+        title: String,
+        detail: String? = nil,
+        involvedBranchNames: Set<String> = [],
+        sourceBranchName: String? = nil,
+        targetBranchName: String? = nil
+    ) -> ActiveGitOperation {
+        let op = ActiveGitOperation(
+            kind: kind,
+            title: title,
+            detail: detail,
+            involvedBranchNames: involvedBranchNames,
+            sourceBranchName: sourceBranchName,
+            targetBranchName: targetBranchName
+        )
+        toastTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            toast = nil
+            for name in involvedBranchNames {
+                recentBranchFeedback.removeValue(forKey: name)
+            }
+            activeOperation = op
+        }
+        return op
+    }
+
+    private func updateOperation(
+        _ id: UUID,
+        title: String? = nil,
+        detail: String? = nil,
+        involvedBranchNames: Set<String>? = nil
+    ) {
+        guard var current = activeOperation, current.id == id else { return }
+        if let title { current.title = title }
+        if let detail { current.detail = detail }
+        if let involvedBranchNames { current.involvedBranchNames = involvedBranchNames }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            activeOperation = current
+        }
+    }
+
+    private func finishOperation(
+        _ op: ActiveGitOperation,
+        isSuccess: Bool,
+        feedbackBranches: Set<String> = [],
+        feedbackLabel: String? = nil
+    ) async {
+        // 保证极快本地操作也能优雅展示旋转动画，避免一帧闪烁
+        let minDisplaySeconds: TimeInterval = 0.26
+        let elapsed = Date().timeIntervalSince(op.startedAt)
+        if elapsed < minDisplaySeconds {
+            let remainingNs = UInt64((minDisplaySeconds - elapsed) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: remainingNs)
+        }
+        if activeOperation?.id == op.id {
+            withAnimation(.easeOut(duration: 0.22)) {
+                activeOperation = nil
+            }
+        }
+        if !feedbackBranches.isEmpty, let label = feedbackLabel {
+            flashBranchFeedback(for: feedbackBranches, isSuccess: isSuccess, label: label)
+        }
+    }
+
+    private func flashBranchFeedback(for branchNames: Set<String>, isSuccess: Bool, label: String) {
+        guard !branchNames.isEmpty else { return }
+        branchFeedbackTask?.cancel()
+        let entry = BranchCompletionFeedback(isSuccess: isSuccess, label: label)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+            for name in branchNames {
+                recentBranchFeedback[name] = entry
+            }
+        }
+        let idsToClear = Dictionary(uniqueKeysWithValues: branchNames.map { ($0, entry.id) })
+        branchFeedbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: isSuccess ? 1_650_000_000 : 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.28)) {
+                guard let self else { return }
+                for (name, fid) in idsToClear where self.recentBranchFeedback[name]?.id == fid {
+                    self.recentBranchFeedback.removeValue(forKey: name)
+                }
+            }
+        }
+    }
 
     func showToast(_ text: String, isError: Bool = false) {
         toastTask?.cancel()

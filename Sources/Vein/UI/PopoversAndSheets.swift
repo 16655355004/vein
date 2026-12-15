@@ -438,22 +438,50 @@ private struct BranchRowItem: View {
     let branch: BranchInfo
     @State private var isHovered = false
 
+    private var activeOperationForBranch: ActiveGitOperation? {
+        guard let op = appState.activeOperation else { return nil }
+        return op.involves(branch: branch) ? op : nil
+    }
+
+    private var completionFeedbackForBranch: BranchCompletionFeedback? {
+        appState.recentBranchFeedback[branch.name]
+    }
+
     var body: some View {
+        let activeOp = activeOperationForBranch
+        let completionFeedback = activeOp == nil ? completionFeedbackForBranch : nil
+
         HStack(spacing: 8) {
-            Image(systemName: branch.isCurrent ? "checkmark" : (branch.isRemote ? "cloud" : "arrow.triangle.branch"))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(branch.isCurrent ? VeinTheme.accent : VeinTheme.textMuted)
-                .frame(width: 14)
+            Group {
+                if let activeOp {
+                    VeinSpinnerRing(color: activeOp.kind.tintColor, size: 12, lineWidth: 1.7)
+                } else if let feedback = completionFeedback {
+                    Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(feedback.isSuccess ? VeinTheme.addText : VeinTheme.delText)
+                } else {
+                    Image(systemName: branch.isCurrent ? "checkmark" : (branch.isRemote ? "cloud" : "arrow.triangle.branch"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(branch.isCurrent ? VeinTheme.accent : VeinTheme.textMuted)
+                }
+            }
+            .frame(width: 14, height: 14)
 
             Text(branch.name)
-                .font(.system(size: 12, weight: branch.isCurrent ? .semibold : .regular, design: .monospaced))
-                .foregroundColor(branch.isCurrent ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .font(.system(size: 12, weight: (branch.isCurrent || activeOp != nil) ? .semibold : .regular, design: .monospaced))
+                .foregroundColor((branch.isCurrent || activeOp != nil) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             Spacer()
 
-            if !branch.isCurrent && isHovered {
+            if let activeOp {
+                BranchActivityPill(kind: activeOp.kind, label: activeOp.roleBadge(for: branch))
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if let feedback = completionFeedback {
+                BranchCompletionPill(feedback: feedback)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if !branch.isCurrent && isHovered {
                 HStack(spacing: 4) {
                     if !branch.isRemote && branch.behind > 0 {
                         Button("更新↓\(branch.behind)") {
@@ -466,6 +494,7 @@ private struct BranchRowItem: View {
                         .padding(.vertical, 2)
                         .background(VeinTheme.modText.opacity(0.15))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .disabled(appState.isBranchOperationRunning)
                         .help("不切分支，快进更新 \(branch.name)")
                     }
 
@@ -479,6 +508,7 @@ private struct BranchRowItem: View {
                     .padding(.vertical, 2)
                     .background(VeinTheme.elevated)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .disabled(appState.isBranchOperationRunning)
                     .help("将 \(branch.name) 并入指定分支")
 
                     if !branch.isRemote {
@@ -513,9 +543,25 @@ private struct BranchRowItem: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 30)
-        .background(branch.isCurrent ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background {
+            if let activeOp {
+                OperationShimmerBackground(color: activeOp.kind.tintColor, cornerRadius: 6)
+            } else if let feedback = completionFeedback {
+                let color = feedback.isSuccess ? VeinTheme.addText : VeinTheme.delText
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(color.opacity(0.28), lineWidth: 1)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(branch.isCurrent ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
+            }
+        }
         .contentShape(Rectangle())
+        .animation(.easeInOut(duration: 0.2), value: activeOp?.id)
+        .animation(.easeInOut(duration: 0.2), value: completionFeedback?.id)
         .onHover { isHovered = $0 }
         .onTapGesture {
             if !branch.isCurrent {

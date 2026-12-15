@@ -937,35 +937,42 @@ actor GitRepository {
         updateTargetFirst: Bool,
         pushTargetAfter: Bool,
         returnToOriginalBranch: Bool,
-        originalBranchName: String?
+        originalBranchName: String?,
+        onProgress: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         guard !target.isRemote else {
             throw GitError.commandFailed(command: "merge", exitCode: 1, stderr: "目标分支必须是本地分支")
         }
 
         if updateTargetFirst {
+            onProgress?("正在获取远程更新…")
             _ = try? await runner.run(["fetch", "--all", "--prune"], in: rootURL, allowFailure: true)
             if !source.isRemote && !source.isCurrent && source.behind > 0 {
+                onProgress?("正在快进更新 \(source.name)…")
                 try? await fastForwardUpdateBranch(source)
             }
         }
 
         let switchedToTarget = !target.isCurrent
         if switchedToTarget {
+            onProgress?("正在切换到目标分支 \(target.name)…")
             _ = try await runner.run(["checkout", target.name], in: rootURL)
         }
 
         if updateTargetFirst {
             if target.upstream != nil {
+                onProgress?("正在快进更新 \(target.name)…")
                 _ = try await runner.run(["pull", "--ff-only"], in: rootURL)
             }
         }
 
         // 执行合并；若冲突会直接抛出错误并停留在目标分支供冲突解决器处理
+        onProgress?("正在将 \(source.name) 并入 \(target.name)…")
         _ = try await runner.run(["merge", "--no-edit", source.name], in: rootURL)
 
         var summary = "已将 \(source.name) 并入 \(target.name)"
         if pushTargetAfter {
+            onProgress?("正在推送 \(target.name) 到远程…")
             try await push(branchName: target.name, hasUpstream: target.upstream != nil, forceWithLease: false)
             summary += "并已推送"
         }
@@ -975,6 +982,7 @@ actor GitRepository {
            let orig = originalBranchName,
            !orig.isEmpty,
            orig != target.name {
+            onProgress?("正在切回原分支 \(orig)…")
             _ = try await runner.run(["checkout", orig], in: rootURL)
             summary += "（已切回 \(orig)）"
         }

@@ -62,8 +62,17 @@ private struct ActiveWorkspaceView: View {
                     .zIndex(50)
             }
 
-            // Minimalist Floating Toast
-            if let toast = appState.toast {
+            // Live Operation Activity Pill / Minimalist Floating Toast
+            if let op = appState.activeOperation, appState.mergeBranchRequest == nil {
+                VStack {
+                    Spacer()
+                    FloatingActivityPill(operation: op)
+                        .padding(.bottom, 18)
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(61)
+            } else if let toast = appState.toast {
                 VStack {
                     Spacer()
                     HStack(spacing: 8) {
@@ -282,9 +291,14 @@ private struct RepoTabChip: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: tab.currentRepo == nil ? "plus.square.dashed" : "folder.fill")
-                .font(.system(size: 9.5))
-                .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textMuted)
+            if let op = tab.activeOperation {
+                VeinSpinnerRing(color: op.kind.tintColor, size: 9.5, lineWidth: 1.5)
+                    .frame(width: 11, height: 11)
+            } else {
+                Image(systemName: tab.currentRepo == nil ? "plus.square.dashed" : "folder.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textMuted)
+            }
 
             Text(tab.currentRepo?.name ?? "新标签页")
                 .font(.system(size: 11.2, weight: isActive ? .semibold : .medium))
@@ -414,13 +428,20 @@ private struct UnifiedHeaderBar: View {
 
                 // Branch & Stash Pill
                 if appState.currentRepo != nil {
+                    let branchOp = appState.activeOperation.flatMap { op in
+                        op.involvedBranchNames.contains(appState.status.branchName) ? op : nil
+                    }
                     Button {
                         appState.isBranchPopoverOpen.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(VeinTheme.accent)
+                            if let branchOp {
+                                VeinSpinnerRing(color: branchOp.kind.tintColor, size: 11, lineWidth: 1.6)
+                            } else {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(VeinTheme.accent)
+                            }
                             Text(appState.status.branchName.isEmpty ? "HEAD" : appState.status.branchName)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundColor(VeinTheme.textPrimary)
@@ -452,11 +473,11 @@ private struct UnifiedHeaderBar: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(VeinTheme.elevated.opacity(0.85))
+                        .background(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.10) : VeinTheme.elevated.opacity(0.85))
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(VeinTheme.hairline, lineWidth: 1)
+                                .stroke(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.38) : VeinTheme.hairline, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)
@@ -473,10 +494,16 @@ private struct UnifiedHeaderBar: View {
 
                 // Right Minimal Action Icons
                 if appState.currentRepo != nil {
+                    let activeKind = appState.activeOperation?.kind
+                    let isPullingNow = activeKind == .pull || activeKind == .fastForward || activeKind == .batchUpdate
+                    let isPushingNow = activeKind == .push || activeKind == .forcePush
+                    let isFetchingNow = activeKind == .fetch || (appState.isSyncing && !isPullingNow && !isPushingNow)
+
                     HStack(spacing: 4) {
                         HeaderIconButton(
                             icon: "arrow.down",
                             badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
+                            activeKind: isPullingNow ? (activeKind ?? .pull) : nil,
                             helpText: "拉取（\(appState.pullStrategy.shortLabel)，⇧⌘P，右键可切换拉取策略）"
                         ) {
                             appState.pull()
@@ -503,6 +530,7 @@ private struct UnifiedHeaderBar: View {
                         HeaderIconButton(
                             icon: "arrow.up",
                             badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
+                            activeKind: isPushingNow ? (activeKind ?? .push) : nil,
                             helpText: "推送 (⌘P，右键可安全强推)"
                         ) {
                             appState.push()
@@ -519,7 +547,8 @@ private struct UnifiedHeaderBar: View {
 
                         HeaderIconButton(
                             icon: "arrow.clockwise",
-                            isSpinning: appState.isSyncing,
+                            isSpinning: isFetchingNow,
+                            activeKind: isFetchingNow ? .fetch : nil,
                             helpText: "获取远程更新 (⌘R)"
                         ) {
                             appState.fetch()
@@ -867,6 +896,7 @@ private struct HeaderIconButton: View {
     let icon: String
     var badge: String? = nil
     var isSpinning: Bool = false
+    var activeKind: BranchOperationKind? = nil
     let helpText: String
     let action: () -> Void
     @State private var isHovered = false
@@ -874,21 +904,34 @@ private struct HeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 14, height: 14)
-                    .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: isSpinning)
+                if let activeKind {
+                    DirectionalOperationIcon(kind: activeKind, size: 11.2)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(width: 14, height: 14)
+                        .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: isSpinning)
+                }
 
                 if let badge {
                     Text(badge)
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 }
             }
-            .foregroundColor(isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+            .foregroundColor(activeKind?.tintColor ?? (isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary))
             .padding(.horizontal, 6)
             .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
-            .background(isHovered ? VeinTheme.elevated : Color.clear)
+            .background(
+                activeKind != nil
+                    ? activeKind!.tintColor.opacity(0.14)
+                    : (isHovered ? VeinTheme.elevated : Color.clear)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(activeKind != nil ? activeKind!.tintColor.opacity(0.32) : Color.clear, lineWidth: 1)
+            )
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
