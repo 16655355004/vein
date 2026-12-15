@@ -2,28 +2,53 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainView: View {
-    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var workspace: WorkspaceManager
+
+    var body: some View {
+        ActiveWorkspaceView(appState: workspace.activeState)
+            .environmentObject(workspace.activeState)
+    }
+}
+
+private struct ActiveWorkspaceView: View {
+    @EnvironmentObject var workspace: WorkspaceManager
+    @ObservedObject var appState: AppState
     @State private var isDropTargeted = false
+
+    private var shouldShowTabBar: Bool {
+        workspace.tabs.count > 1 || workspace.tabs.contains(where: { $0.currentRepo != nil })
+    }
 
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 UnifiedHeaderBar()
 
+                if shouldShowTabBar {
+                    Rectangle()
+                        .fill(VeinTheme.hairline)
+                        .frame(height: 1)
+                    RepoTabStripBar()
+                }
+
                 Rectangle()
                     .fill(VeinTheme.hairline)
                     .frame(height: 1)
 
                 if appState.currentRepo != nil {
-                    Group {
-                        switch appState.activeTab {
-                        case .changes:
-                            ChangesView()
-                        case .history:
-                            HistoryView()
+                    if workspace.showRepoSidebar {
+                        HSplitView {
+                            RepoSidebarView()
+                                .frame(minWidth: 190, idealWidth: 224, maxWidth: 320)
+
+                            mainTabContent
+                                .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        mainTabContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     WelcomeEmptyView()
                 }
@@ -82,6 +107,10 @@ struct MainView: View {
         }
         .sheet(isPresented: $appState.isNewBranchSheetOpen) {
             NewBranchSheet()
+                .environmentObject(appState)
+        }
+        .sheet(item: $appState.mergeBranchRequest) { req in
+            MergeIntoBranchSheet(request: req)
                 .environmentObject(appState)
         }
         .sheet(isPresented: $appState.isCloneSheetOpen) {
@@ -175,24 +204,158 @@ struct MainView: View {
         }
     }
 
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
-            return false
+    @ViewBuilder
+    private var mainTabContent: some View {
+        switch appState.activeTab {
+        case .changes:
+            ChangesView()
+        case .history:
+            HistoryView()
         }
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-            Task { @MainActor in
-                appState.openRepository(at: url)
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return false }
+        for provider in matching {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    workspace.openRepository(at: url, inNewTab: true)
+                }
             }
         }
         return true
     }
 }
 
+// MARK: - Multi-Repository Tab Strip Bar (30pt)
+
+private struct RepoTabStripBar: View {
+    @EnvironmentObject var workspace: WorkspaceManager
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(workspace.tabs) { tab in
+                        RepoTabChip(
+                            tab: tab,
+                            isActive: tab.id == workspace.activeTabID,
+                            canClose: workspace.tabs.count > 1 || tab.currentRepo != nil
+                        )
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+            }
+
+            Rectangle()
+                .fill(VeinTheme.hairline)
+                .frame(width: 1, height: 16)
+
+            Button {
+                workspace.openRepositoryDialog(inNewTab: true)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(VeinTheme.textSecondary)
+                    .frame(width: 28, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("在新标签页打开仓库 (⌘O)")
+            .padding(.horizontal, 4)
+        }
+        .frame(height: 30)
+        .background(VeinTheme.sidebar)
+    }
+}
+
+private struct RepoTabChip: View {
+    @EnvironmentObject var workspace: WorkspaceManager
+    @ObservedObject var tab: AppState
+    let isActive: Bool
+    let canClose: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: tab.currentRepo == nil ? "plus.square.dashed" : "folder.fill")
+                .font(.system(size: 9.5))
+                .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textMuted)
+
+            Text(tab.currentRepo?.name ?? "新标签页")
+                .font(.system(size: 11.2, weight: isActive ? .semibold : .medium))
+                .foregroundColor(isActive ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .lineLimit(1)
+
+            if tab.currentRepo != nil && !tab.status.branchName.isEmpty {
+                Text(tab.status.branchName)
+                    .font(.system(size: 9.8, design: .monospaced))
+                    .foregroundColor(VeinTheme.textMuted)
+                    .lineLimit(1)
+            }
+
+            if tab.status.totalChanges > 0 {
+                Text("\(tab.status.totalChanges)")
+                    .font(.system(size: 9.2, weight: .semibold).monospacedDigit())
+                    .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textSecondary)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 0.5)
+                    .background(isActive ? VeinTheme.accent.opacity(0.16) : VeinTheme.hover)
+                    .clipShape(Capsule())
+            }
+
+            if canClose && (isHovered || isActive) {
+                Button {
+                    workspace.closeTab(tab)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(VeinTheme.textMuted)
+                        .frame(width: 14, height: 14)
+                        .background(isHovered ? VeinTheme.hover : Color.clear)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("关闭标签页 (⌘W)")
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 23)
+        .background(isActive ? VeinTheme.canvas : (isHovered ? VeinTheme.hover : Color.clear))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(isActive ? VeinTheme.hairline : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture {
+            workspace.selectTab(tab)
+        }
+        .contextMenu {
+            Button("在新标签页打开仓库…") {
+                workspace.openRepositoryDialog(inNewTab: true)
+            }
+            if tab.currentRepo != nil {
+                Button("在访达中显示") { tab.revealInFinder() }
+                Button("在终端中打开") { tab.openInTerminal() }
+            }
+            if canClose {
+                Divider()
+                Button("关闭标签页") { workspace.closeTab(tab) }
+            }
+        }
+    }
+}
+
 // MARK: - Whisper-Thin Unified Header Bar (44pt)
 
 private struct UnifiedHeaderBar: View {
+    @EnvironmentObject var workspace: WorkspaceManager
     @EnvironmentObject var appState: AppState
 
     var body: some View {
@@ -203,6 +366,18 @@ private struct UnifiedHeaderBar: View {
             HStack(spacing: 8) {
                 // Leave clean breathing room for macOS traffic lights
                 Spacer().frame(width: 72)
+
+                // Collapsible Fork-style Sidebar Toggle
+                if appState.currentRepo != nil {
+                    HeaderIconButton(
+                        icon: "sidebar.left",
+                        helpText: workspace.showRepoSidebar ? "隐藏分支侧栏 (⌘\\)" : "显示分支侧栏 (⌘\\)"
+                    ) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            workspace.showRepoSidebar.toggle()
+                        }
+                    }
+                }
 
                 // Repo Switcher Pill
                 Button {
@@ -233,6 +408,7 @@ private struct UnifiedHeaderBar: View {
                 .popover(isPresented: $appState.isRepoPopoverOpen, arrowEdge: .bottom) {
                     RepoSwitcherPopover()
                         .environmentObject(appState)
+                        .environmentObject(workspace)
                 }
 
                 // Branch & Stash Pill
@@ -316,6 +492,10 @@ private struct UnifiedHeaderBar: View {
                                         Text("以 \(strategy.label) 拉取")
                                     }
                                 }
+                            }
+                            Divider()
+                            Button("快进更新所有落后分支（不切分支）") {
+                                appState.updateAllBehindBranches()
                             }
                         }
 
@@ -589,6 +769,7 @@ private final class DraggableNSView: NSView {
 // MARK: - Minimalist Welcome Empty State
 
 private struct WelcomeEmptyView: View {
+    @EnvironmentObject var workspace: WorkspaceManager
     @EnvironmentObject var appState: AppState
 
     var body: some View {
@@ -621,14 +802,14 @@ private struct WelcomeEmptyView: View {
                     .tracking(-0.4)
                     .foregroundColor(VeinTheme.textPrimary)
 
-                Text("原生 macOS Git 客户端 — 极致性能，极简界面。")
+                Text("原生 macOS Git 客户端 — 多仓并行，极致性能，极简界面。")
                     .font(.system(size: 13))
                     .foregroundColor(VeinTheme.textSecondary)
             }
 
             HStack(spacing: 10) {
                 Button {
-                    appState.openRepositoryDialog()
+                    workspace.openRepositoryDialog(inNewTab: true)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "folder")
@@ -683,7 +864,7 @@ private struct WelcomeEmptyView: View {
                 .buttonStyle(.plain)
             }
 
-            if !appState.recentRepos.isEmpty {
+            if !workspace.recentRepos.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("最近打开")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -692,9 +873,9 @@ private struct WelcomeEmptyView: View {
                         .padding(.horizontal, 8)
 
                     VStack(spacing: 2) {
-                        ForEach(appState.recentRepos.prefix(6)) { repo in
+                        ForEach(workspace.recentRepos.prefix(6)) { repo in
                             Button {
-                                appState.openRepository(at: repo.url)
+                                workspace.openRepository(at: repo.url, inNewTab: true)
                             } label: {
                                 HStack {
                                     Text(repo.name)
@@ -720,7 +901,7 @@ private struct WelcomeEmptyView: View {
                 .padding(.top, 8)
             }
 
-            Text("或直接将任意 Git 文件夹拖入此窗口")
+            Text("可一次拖入单个或多个 Git 文件夹，自动以多标签页打开")
                 .font(.system(size: 11.2))
                 .foregroundColor(VeinTheme.textMuted)
 

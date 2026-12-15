@@ -11,6 +11,7 @@ struct PaletteAction: Identifiable {
 
 /// Raycast-style floating Command Palette (⌘K) for keyboard-first Git navigation.
 struct CommandPaletteOverlay: View {
+    @EnvironmentObject var workspace: WorkspaceManager
     @EnvironmentObject var appState: AppState
     @State private var query = ""
     @State private var selectedIndex = 0
@@ -141,6 +142,33 @@ struct CommandPaletteOverlay: View {
                 perform: { appState.unstageAll() }
             ))
             items.append(PaletteAction(
+                id: "toggle-sidebar",
+                title: workspace.showRepoSidebar ? "隐藏左侧分支导航栏" : "显示左侧分支导航栏",
+                subtitle: "切换 Fork 风格分支 / 远程 / 标签 / 贮藏侧栏",
+                icon: "sidebar.left", shortcut: "⌘\\",
+                perform: {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        workspace.showRepoSidebar.toggle()
+                    }
+                }
+            ))
+            items.append(PaletteAction(
+                id: "update-all-behind",
+                title: "快进更新所有落后分支（不切分支）",
+                subtitle: "拉取远程并直接更新所有落后于远程的本地分支",
+                icon: "arrow.down.circle.fill", shortcut: nil,
+                perform: { appState.updateAllBehindBranches() }
+            ))
+            if let currentBranch = appState.branches.first(where: { $0.isCurrent }) ?? appState.branches.first {
+                items.append(PaletteAction(
+                    id: "merge-into-branch",
+                    title: "将分支更新并入指定分支…",
+                    subtitle: "支持合并前更新、自动推送并切回原分支",
+                    icon: "arrow.triangle.merge", shortcut: nil,
+                    perform: { appState.openMergeIntoBranchSheet(source: currentBranch) }
+                ))
+            }
+            items.append(PaletteAction(
                 id: "new-branch", title: "新建分支…", subtitle: "从当前位置创建并切换分支",
                 icon: "arrow.triangle.branch", shortcut: "⌘B",
                 perform: {
@@ -202,9 +230,14 @@ struct CommandPaletteOverlay: View {
         }
 
         items.append(PaletteAction(
-            id: "open-repo", title: "打开仓库…", subtitle: "浏览并选择一个本地 Git 文件夹",
+            id: "open-repo", title: "在新标签页打开仓库…", subtitle: "支持多选目录同时以多标签页打开",
             icon: "folder.badge.plus", shortcut: "⌘O",
-            perform: { appState.openRepositoryDialog() }
+            perform: { workspace.openRepositoryDialog(inNewTab: true) }
+        ))
+        items.append(PaletteAction(
+            id: "new-tab", title: "新建仓库标签页", subtitle: "开启新标签页以并行管理多个仓库",
+            icon: "plus.rectangle.on.rectangle", shortcut: "⌘T",
+            perform: { workspace.openNewEmptyTab() }
         ))
         items.append(PaletteAction(
             id: "clone-repo", title: "克隆远程仓库…", subtitle: "从 HTTPS 或 SSH 地址克隆到本地并打开",
@@ -244,15 +277,29 @@ struct CommandPaletteOverlay: View {
             ))
         }
 
-        // Recent repositories for instant switching
-        for repo in appState.recentRepos where repo.path != appState.currentRepo?.path {
+        // Open repo tabs for instant switching
+        for tab in workspace.tabs where tab.id != workspace.activeTabID && tab.currentRepo != nil {
+            if let repo = tab.currentRepo {
+                items.append(PaletteAction(
+                    id: "open-tab-\(tab.id.uuidString)",
+                    title: "切换已打开标签页：\(repo.name)",
+                    subtitle: "当前分支 \(tab.status.branchName.isEmpty ? "HEAD" : tab.status.branchName) · \(tab.status.totalChanges) 处变更",
+                    icon: "macwindow",
+                    shortcut: nil,
+                    perform: { workspace.selectTab(tab) }
+                ))
+            }
+        }
+
+        // Recent repositories for instant opening in new tab
+        for repo in workspace.recentRepos where !workspace.tabs.contains(where: { $0.currentRepo?.path == repo.path }) {
             items.append(PaletteAction(
                 id: "repo-\(repo.path)",
-                title: "切换仓库：\(repo.name)",
+                title: "在新标签页打开仓库：\(repo.name)",
                 subtitle: repo.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                 icon: "folder",
                 shortcut: nil,
-                perform: { appState.openRepository(at: repo.url) }
+                perform: { workspace.openRepository(at: repo.url, inNewTab: true) }
             ))
         }
 

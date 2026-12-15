@@ -1,0 +1,763 @@
+import SwiftUI
+
+/// Fork 风格可折叠仓库导航侧栏：
+/// 集中管理本地分支（含领先/落后数、不切分支一键更新、并入指定分支）、远程分支、标签、贮藏与子模块。
+struct RepoSidebarView: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var workspace: WorkspaceManager
+
+    @State private var filterText = ""
+    @State private var expandBranches = true
+    @State private var expandRemotes = true
+    @State private var expandTags = false
+    @State private var expandStashes = true
+    @State private var expandSubmodules = false
+    @State private var expandedRemoteGroups: Set<String> = ["origin"]
+
+    private var query: String {
+        filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var localBranches: [BranchInfo] {
+        let locals = appState.branches.filter { !$0.isRemote }
+        guard !query.isEmpty else { return locals }
+        return locals.filter { $0.name.lowercased().contains(query) }
+    }
+
+    private var remoteGroups: [(remote: String, branches: [BranchInfo])] {
+        let remotes = appState.branches.filter { $0.isRemote }
+        let filtered = query.isEmpty ? remotes : remotes.filter { $0.name.lowercased().contains(query) }
+        var map: [String: [BranchInfo]] = [:]
+        for b in filtered {
+            let remoteName = b.name.split(separator: "/", maxSplits: 1).first.map(String.init) ?? "origin"
+            map[remoteName, default: []].append(b)
+        }
+        return map.keys.sorted().map { ($0, map[$0] ?? []) }
+    }
+
+    private var filteredTags: [TagInfo] {
+        guard !query.isEmpty else { return appState.tags }
+        return appState.tags.filter { $0.name.lowercased().contains(query) || $0.message.lowercased().contains(query) }
+    }
+
+    private var filteredStashes: [StashEntry] {
+        guard !query.isEmpty else { return appState.stashes }
+        return appState.stashes.filter { $0.message.lowercased().contains(query) || $0.ref.lowercased().contains(query) }
+    }
+
+    private var behindOtherLocalCount: Int {
+        appState.branches.filter { !$0.isRemote && !$0.isCurrent && $0.behind > 0 }.count
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 顶部快速筛选框
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(VeinTheme.textMuted)
+                TextField("筛选分支 / 远程 / 标签…", text: $filterText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(VeinTheme.textPrimary)
+                if !filterText.isEmpty {
+                    Button {
+                        filterText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(VeinTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(VeinTheme.sidebar)
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    // 1. 本地分支
+                    SidebarSectionHeader(
+                        title: "本地分支",
+                        count: localBranches.count,
+                        isExpanded: $expandBranches
+                    ) {
+                        HStack(spacing: 4) {
+                            if behindOtherLocalCount > 0 {
+                                Button {
+                                    appState.updateAllBehindBranches()
+                                } label: {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "arrow.down.circle")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("\(behindOtherLocalCount)")
+                                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                    }
+                                    .foregroundColor(VeinTheme.modText)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(VeinTheme.modText.opacity(0.14))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("不切分支，一键快进更新所有落后的本地分支")
+                            }
+
+                            Button {
+                                appState.newBranchStartPoint = nil
+                                appState.isNewBranchSheetOpen = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(VeinTheme.textSecondary)
+                                    .frame(width: 18, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("新建分支 (⌘B)")
+                        }
+                    }
+
+                    if expandBranches {
+                        ForEach(localBranches) { branch in
+                            SidebarBranchRow(branch: branch)
+                        }
+                    }
+
+                    // 2. 远程分支
+                    SidebarSectionHeader(
+                        title: "远程分支",
+                        count: remoteGroups.reduce(0) { $0 + $1.branches.count },
+                        isExpanded: $expandRemotes
+                    ) {
+                        Button {
+                            appState.fetch()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9.8, weight: .medium))
+                                .foregroundColor(VeinTheme.textMuted)
+                                .frame(width: 18, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("获取所有远程更新 (⌘R)")
+                    }
+
+                    if expandRemotes {
+                        ForEach(remoteGroups, id: \.remote) { group in
+                            let groupOpen = expandedRemoteGroups.contains(group.remote) || !query.isEmpty
+                            Button {
+                                if expandedRemoteGroups.contains(group.remote) {
+                                    expandedRemoteGroups.remove(group.remote)
+                                } else {
+                                    expandedRemoteGroups.insert(group.remote)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: groupOpen ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundColor(VeinTheme.textMuted)
+                                        .frame(width: 10)
+                                    Image(systemName: "cloud")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(VeinTheme.textSecondary)
+                                    Text(group.remote)
+                                        .font(.system(size: 11.4, weight: .medium))
+                                        .foregroundColor(VeinTheme.textSecondary)
+                                    Spacer()
+                                    Text("\(group.branches.count)")
+                                        .font(.system(size: 9.8).monospacedDigit())
+                                        .foregroundColor(VeinTheme.textMuted)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if groupOpen {
+                                ForEach(group.branches) { branch in
+                                    SidebarBranchRow(branch: branch, indent: 12)
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. 标签
+                    SidebarSectionHeader(
+                        title: "标签",
+                        count: filteredTags.count,
+                        isExpanded: $expandTags
+                    ) {
+                        if let head = appState.commits.first {
+                            Button {
+                                appState.openNewTagSheet(for: head)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(VeinTheme.textMuted)
+                                    .frame(width: 18, height: 18)
+                            }
+                            .buttonStyle(.plain)
+                            .help("在最新提交创建标签")
+                        }
+                    }
+
+                    if expandTags {
+                        if filteredTags.isEmpty {
+                            emptyHint("暂无标签")
+                        } else {
+                            ForEach(filteredTags) { tag in
+                                SidebarTagRow(tag: tag)
+                            }
+                        }
+                    }
+
+                    // 4. 贮藏
+                    SidebarSectionHeader(
+                        title: "贮藏",
+                        count: filteredStashes.count,
+                        isExpanded: $expandStashes
+                    ) {
+                        Button {
+                            appState.stashChanges()
+                        } label: {
+                            Image(systemName: "tray.and.arrow.down")
+                                .font(.system(size: 9.8, weight: .medium))
+                                .foregroundColor(appState.status.hasChanges ? VeinTheme.textSecondary : VeinTheme.textMuted.opacity(0.45))
+                                .frame(width: 18, height: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!appState.status.hasChanges)
+                        .help("贮藏当前改动 (⌥⌘S)")
+                    }
+
+                    if expandStashes {
+                        if filteredStashes.isEmpty {
+                            emptyHint("暂无贮藏")
+                        } else {
+                            ForEach(filteredStashes) { stash in
+                                SidebarStashRow(stash: stash)
+                            }
+                        }
+                    }
+
+                    // 5. 子模块（仅当存在时展示，零噪音）
+                    if !appState.submodules.isEmpty {
+                        SidebarSectionHeader(
+                            title: "子模块",
+                            count: appState.submodules.count,
+                            isExpanded: $expandSubmodules
+                        ) {
+                            EmptyView()
+                        }
+
+                        if expandSubmodules {
+                            ForEach(appState.submodules) { sub in
+                                Button {
+                                    if let root = appState.currentRepo?.url {
+                                        workspace.openRepository(at: root.appendingPathComponent(sub.path), inNewTab: true)
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "shippingbox")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(VeinTheme.textMuted)
+                                        Text(sub.path)
+                                            .font(.system(size: 11.2, design: .monospaced))
+                                            .foregroundColor(VeinTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Text(sub.commitHash)
+                                            .font(.system(size: 9.8, design: .monospaced))
+                                            .foregroundColor(VeinTheme.textMuted)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 25)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("在新标签页打开子模块 \(sub.path)")
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .background(VeinTheme.sidebar)
+    }
+
+    private func emptyHint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.8))
+            .foregroundColor(VeinTheme.textMuted)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 4)
+    }
+}
+
+private struct SidebarSectionHeader<Trailing: View>: View {
+    let title: String
+    let count: Int
+    @Binding var isExpanded: Bool
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(VeinTheme.textMuted)
+                        .frame(width: 10)
+                    Text(title)
+                        .font(.system(size: 10.6, weight: .semibold))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .foregroundColor(VeinTheme.textMuted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            trailing()
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 7)
+        .padding(.bottom, 3)
+    }
+}
+
+private struct SidebarBranchRow: View {
+    @EnvironmentObject var appState: AppState
+    let branch: BranchInfo
+    var indent: CGFloat = 0
+    @State private var isHovered = false
+
+    private var displayName: String {
+        if branch.isRemote, let slash = branch.name.firstIndex(of: "/") {
+            return String(branch.name[branch.name.index(after: slash)...])
+        }
+        return branch.name
+    }
+
+    private var otherLocalBranches: [BranchInfo] {
+        appState.branches.filter { !$0.isRemote && $0.name != branch.name }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: branch.isCurrent ? "checkmark" : "arrow.triangle.branch")
+                .font(.system(size: 9.8, weight: branch.isCurrent ? .bold : .medium))
+                .foregroundColor(branch.isCurrent ? VeinTheme.accent : VeinTheme.textMuted)
+                .frame(width: 13)
+
+            Text(displayName)
+                .font(.system(size: 11.6, weight: branch.isCurrent ? .semibold : .regular))
+                .foregroundColor(branch.isCurrent ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            // 非当前分支悬停时提供快捷操作图标（更新 / 并入指定分支）
+            if isHovered {
+                HStack(spacing: 3) {
+                    if !branch.isRemote && !branch.isCurrent && branch.behind > 0 {
+                        Button {
+                            appState.updateBranchFastForward(branch)
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text("\(branch.behind)↓")
+                                    .font(.system(size: 9.8, weight: .semibold).monospacedDigit())
+                            }
+                            .foregroundColor(VeinTheme.modText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(VeinTheme.modText.opacity(0.18))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("无需切分支，立即快进更新 \(branch.name)")
+                    }
+
+                    Button {
+                        appState.openMergeIntoBranchSheet(source: branch)
+                    } label: {
+                        Image(systemName: "arrow.triangle.merge")
+                            .font(.system(size: 9.8, weight: .semibold))
+                            .foregroundColor(VeinTheme.accent)
+                            .frame(width: 18, height: 18)
+                            .background(VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("将 \(branch.name) 并入指定分支…")
+                }
+            } else if !branch.isRemote && (branch.ahead > 0 || branch.behind > 0) {
+                HStack(spacing: 4) {
+                    if branch.ahead > 0 {
+                        Text("\(branch.ahead)↑")
+                            .foregroundColor(VeinTheme.addText)
+                    }
+                    if branch.behind > 0 {
+                        Text("\(branch.behind)↓")
+                            .foregroundColor(VeinTheme.modText)
+                    }
+                }
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            }
+        }
+        .padding(.leading, 12 + indent)
+        .padding(.trailing, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(branch.isCurrent ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(count: 2) {
+            if !branch.isCurrent {
+                appState.checkoutBranch(branch)
+            }
+        }
+        .contextMenu {
+            if !branch.isCurrent {
+                Button("切换到 \(branch.name)") {
+                    appState.checkoutBranch(branch)
+                }
+            }
+
+            if !branch.isRemote && !branch.isCurrent && branch.behind > 0 {
+                Button("快进更新 \(branch.name)（不切分支，↓\(branch.behind)）") {
+                    appState.updateBranchFastForward(branch)
+                }
+            }
+
+            Divider()
+
+            if !branch.isCurrent {
+                let currentName = appState.status.branchName
+                if !branch.isRemote && branch.behind > 0 {
+                    Button("先更新 \(branch.name) 再合并到当前分支 (\(currentName))") {
+                        appState.updateAndMergeIntoCurrent(branch)
+                    }
+                }
+                Button("合并 \(branch.name) 到当前分支 (\(currentName))") {
+                    appState.mergeBranch(branch)
+                }
+                Button("将当前分支 (\(currentName)) 变基到 \(branch.name)") {
+                    appState.rebaseBranch(branch)
+                }
+            }
+
+            Button("并入指定分支…") {
+                appState.openMergeIntoBranchSheet(source: branch)
+            }
+
+            if !otherLocalBranches.isEmpty {
+                Menu("快速并入到…") {
+                    ForEach(otherLocalBranches) { target in
+                        Button("并入 \(target.name)\(target.behind > 0 ? "（先更新 ↓\(target.behind)）" : "")") {
+                            appState.openMergeIntoBranchSheet(source: branch, suggestedTarget: target)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button("基于此分支新建分支…") {
+                appState.newBranchStartPoint = branch.name
+                appState.isNewBranchSheetOpen = true
+            }
+
+            Button("复制分支名") {
+                appState.copyToClipboard(branch.name, label: "已复制分支名")
+            }
+
+            if !branch.isCurrent && !branch.isRemote {
+                Divider()
+                Button("删除分支") {
+                    appState.deleteBranch(branch, force: false)
+                }
+                Button("强制删除分支 (-D)", role: .destructive) {
+                    appState.deleteBranch(branch, force: true)
+                }
+            }
+        }
+    }
+}
+
+private struct SidebarTagRow: View {
+    @EnvironmentObject var appState: AppState
+    let tag: TagInfo
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "tag")
+                .font(.system(size: 9.5))
+                .foregroundColor(VeinTheme.modText)
+                .frame(width: 13)
+            Text(tag.name)
+                .font(.system(size: 11.4, design: .monospaced))
+                .foregroundColor(VeinTheme.textSecondary)
+                .lineLimit(1)
+            Spacer()
+            Text(tag.commitHash)
+                .font(.system(size: 9.8, design: .monospaced))
+                .foregroundColor(VeinTheme.textMuted)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 25)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? VeinTheme.hover : Color.clear)
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("推送标签到 origin") { appState.pushTag(tag) }
+            Button("复制标签名") { appState.copyToClipboard(tag.name, label: "已复制标签名") }
+            Divider()
+            Button("删除本地标签", role: .destructive) { appState.deleteTag(tag) }
+        }
+    }
+}
+
+private struct SidebarStashRow: View {
+    @EnvironmentObject var appState: AppState
+    let stash: StashEntry
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "tray")
+                .font(.system(size: 9.8))
+                .foregroundColor(VeinTheme.textMuted)
+                .frame(width: 13)
+            Text(stash.message)
+                .font(.system(size: 11.3))
+                .foregroundColor(VeinTheme.textSecondary)
+                .lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 25)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? VeinTheme.hover : Color.clear)
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { appState.openStashPreview(stash) }
+        .contextMenu {
+            Button("预览贮藏改动") { appState.openStashPreview(stash) }
+            Button("应用贮藏 (Apply)") { appState.applyStash(stash) }
+            Button("弹出贮藏 (Pop)") { appState.popStash(stash) }
+            Divider()
+            Button("删除贮藏 (Drop)", role: .destructive) { appState.dropStash(stash) }
+        }
+    }
+}
+
+// MARK: - 更新并入指定分支弹窗
+
+struct MergeIntoBranchSheet: View {
+    @EnvironmentObject var appState: AppState
+    let request: MergeBranchRequest
+
+    @State private var selectedSourceID: String = ""
+    @State private var selectedTargetID: String = ""
+    @State private var updateTargetFirst: Bool = true
+    @State private var pushTargetAfter: Bool = false
+    @State private var returnToOriginalBranch: Bool = true
+
+    private var allSourceCandidates: [BranchInfo] {
+        appState.branches
+    }
+
+    private var localTargetCandidates: [BranchInfo] {
+        appState.branches.filter { !$0.isRemote && $0.id != selectedSourceID }
+    }
+
+    private var selectedSource: BranchInfo? {
+        allSourceCandidates.first(where: { $0.id == selectedSourceID })
+    }
+
+    private var selectedTarget: BranchInfo? {
+        localTargetCandidates.first(where: { $0.id == selectedTargetID })
+    }
+
+    private var needsCleanWorktreeWarning: Bool {
+        guard let target = selectedTarget else { return false }
+        return !target.isCurrent && appState.status.hasChanges
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(VeinTheme.accent)
+                Text("合并到指定分支")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(VeinTheme.textPrimary)
+            }
+
+            Text("可将任意分支更新并直接并入指定目标本地分支，合并完成后自动切回你当前的开发分支。")
+                .font(.system(size: 11.4))
+                .foregroundColor(VeinTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // 源分支 -> 目标分支选择
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("源分支（要合入的内容）")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    Picker("", selection: $selectedSourceID) {
+                        ForEach(allSourceCandidates) { branch in
+                            Text(branchLabel(branch)).tag(branch.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                }
+
+                HStack {
+                    Spacer()
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(VeinTheme.accent)
+                    Spacer()
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("目标分支（接收合并的本地分支）")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    Picker("", selection: $selectedTargetID) {
+                        ForEach(localTargetCandidates) { branch in
+                            Text(branchLabel(branch)).tag(branch.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(12)
+            .background(VeinTheme.canvas)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(VeinTheme.hairline, lineWidth: 1))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("合并前先拉取并快进更新相关分支", isOn: $updateTargetFirst)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.system(size: 11.8))
+
+                Toggle("合并成功后自动推送目标分支到远程", isOn: $pushTargetAfter)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.system(size: 11.8))
+
+                if let target = selectedTarget, !target.isCurrent {
+                    Toggle("合并完成后自动切回原分支（\(appState.status.branchName)）", isOn: $returnToOriginalBranch)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11.8))
+                }
+            }
+
+            if needsCleanWorktreeWarning {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(VeinTheme.modText)
+                    Text("当前工作区有未提交改动，切换目标分支前建议先提交或贮藏（⌥⌘S）。")
+                        .font(.system(size: 11))
+                        .foregroundColor(VeinTheme.modText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .background(VeinTheme.modText.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            }
+
+            HStack {
+                if appState.isMergingBranches {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在更新并合并…")
+                            .font(.system(size: 11.2))
+                            .foregroundColor(VeinTheme.textSecondary)
+                    }
+                }
+                Spacer()
+                Button("取消") {
+                    appState.mergeBranchRequest = nil
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(appState.isMergingBranches)
+
+                Button("执行合并") {
+                    guard let src = selectedSource, let dst = selectedTarget else { return }
+                    appState.executeMergeBranch(
+                        source: src,
+                        into: dst,
+                        updateTargetFirst: updateTargetFirst,
+                        pushTargetAfter: pushTargetAfter,
+                        returnToOriginalBranch: returnToOriginalBranch
+                    )
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(selectedSource == nil || selectedTarget == nil || appState.isMergingBranches)
+            }
+        }
+        .padding(18)
+        .frame(width: 410)
+        .background(VeinTheme.sidebar)
+        .onAppear {
+            selectedSourceID = request.sourceBranch.id
+            if let suggested = request.suggestedTarget, suggested.id != request.sourceBranch.id {
+                selectedTargetID = suggested.id
+            } else if let current = appState.branches.first(where: { $0.isCurrent && !$0.isRemote && $0.id != request.sourceBranch.id }) {
+                selectedTargetID = current.id
+            } else if let firstLocal = appState.branches.first(where: { !$0.isRemote && $0.id != request.sourceBranch.id }) {
+                selectedTargetID = firstLocal.id
+            }
+        }
+        .onChange(of: selectedSourceID) { _, newSource in
+            if selectedTargetID == newSource {
+                selectedTargetID = localTargetCandidates.first?.id ?? ""
+            }
+        }
+    }
+
+    private func branchLabel(_ branch: BranchInfo) -> String {
+        var text = branch.name
+        if branch.isCurrent { text += "（当前）" }
+        if branch.behind > 0 { text += " ↓\(branch.behind)" }
+        if branch.ahead > 0 { text += " ↑\(branch.ahead)" }
+        return text
+    }
+}

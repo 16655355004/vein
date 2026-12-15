@@ -286,4 +286,108 @@ final class VeinEngineTests: XCTestCase {
         XCTAssertEqual(GitRepository.suggestedRepoName(from: "git@github.com:16655355004/Vein.git"), "Vein")
         XCTAssertEqual(GitRepository.suggestedRepoName(from: "https://github.com/org/my-repo/"), "my-repo")
     }
+
+    func testEnhancedAICommitPromptThinkingStripAndSmartDiffBudget() {
+        // 通义千问 DashScope compatible-mode URL 规范化
+        XCTAssertEqual(
+            AIConfig.normalizeCompletionsURL("https://dashscope.aliyuncs.com/compatible-mode/v1")?.absoluteString,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        )
+
+        // 思考模型 <think> 标签清理（闭合与流式未闭合两种场景）
+        let withClosedThink = "<think>先分析一下改动...</think>\nfeat(auth): 完善登录刷新逻辑\n\n- 新增 token 自动续期"
+        XCTAssertEqual(
+            AICommitService.cleanGeneratedMessage(withClosedThink),
+            "feat(auth): 完善登录刷新逻辑\n\n- 新增 token 自动续期"
+        )
+        let withUnclosedThink = "<think>正在思考中..."
+        XCTAssertEqual(AICommitService.cleanStreamingPreview(withUnclosedThink), "")
+
+        // Prompt 包含详略模式与自定义规则
+        let cfg = AIConfig(
+            baseURL: AIConfig.defaultBaseURL,
+            model: "deepseek-chat",
+            apiKey: "sk-test",
+            detailLevel: .detailed,
+            language: .chinese,
+            customRules: "必须附带模块名"
+        )
+        let prompt = AICommitService.buildCommitSystemPrompt(config: cfg)
+        XCTAssertTrue(prompt.contains("详细模式"))
+        XCTAssertTrue(prompt.contains("必须附带模块名"))
+
+        // 大文件智能裁剪保留后部 @@ Hunk 上下文头
+        let bigDiff = String(repeating: "+line\n", count: 120) + "@@ -200,5 +200,8 @@ func importantTail()\n+let x = 1\n"
+        let clipped = GitRepository.smartTruncateFileDiff(bigDiff, maxChars: 300)
+        XCTAssertTrue(clipped.contains("@@ -200,5 +200,8 @@ func importantTail()"))
+    }
+
+    func testFastForwardOtherBranchAndMergeIntoTargetBranch() async throws {
+        let baseTmp = FileManager.default.temporaryDirectory.appendingPathComponent("vein-v13-\(UUID().uuidString)")
+        let bareRemote = baseTmp.appendingPathComponent("origin.git")
+        let workA = baseTmp.appendingPathComponent("workA")
+        let workB = baseTmp.appendingPathComponent("workB")
+        try FileManager.default.createDirectory(at: baseTmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseTmp) }
+
+        // 1. 初始化裸仓库与两个本地克隆，模拟远程 main 领先本地 main
+        _ = try await GitRunner.shared.run(["init", "--bare", bareRemote.path], in: baseTmp)
+        try await GitRepository.cloneRepository(from: bareRemote.path, into: workA)
+        _ = try await GitRunner.shared.run(["config", "user.name", "DevA"], in: workA)
+        _ = try await GitRunner.shared.run(["config", "user.email", "a@vein.app"], in: workA)
+        _ = try await GitRunner.shared.run(["checkout", "-b", "main"], in: workA)
+        try "v1\n".write(to: workA.appendingPathComponent("base.txt"), atomically: true, encoding: .utf8)
+        _ = try await GitRunner.shared.run(["add", "-A"], in: workA)
+        _ = try await GitRunner.shared.run(["commit", "-m", "init"], in: workA)
+        _ = try await GitRunner.shared.run(["push", "-u", "origin", "main"], in: workA)
+
+        // workB 克隆后往 main 推送一个新提交
+        try await GitRepository.cloneRepository(from: bareRemote.path, into: workB)
+        _ = try await GitRunner.shared.run(["config", "user.name", "DevB"], in: workB)
+        _ = try await GitRunner.shared.run(["config", "user.email", "b@vein.app"], in: workB)
+        try "remote-change\n".write(to: workB.appendingPathComponent("remote.txt"), atomically: true, encoding: .utf8)
+        _ = try await GitRunner.shared.run(["add", "-A"], in: workB)
+        _ = try await GitRunner.shared.run(["commit", "-m", "feat: remote commit"], in: workB)
+        _ = try await GitRunner.shared.run(["push", "origin", "main"], in: workB)
+
+        // workA 切到 feature 分支并提交自己的功能，此时本地 main 落后远程 1 个提交
+        let repoA = GitRepository(rootURL: workA)
+        try await repoA.createBranch(name: "feature/demo", checkout: true)
+        try "feat\n".write(to: workA.appendingPathComponent("feat.txt"), atomically: true, encoding: .utf8)
+        try await repoA.stageAll()
+        try await repoA.commit(message: "feat: demo", amend: false)
+
+        try await repoA.fetch()
+        let branchesBefore = try await repoA.loadBranches()
+        let mainBefore = try XCTUnwrap(branchesBefore.first(where: { !$0.isRemote && $0.name == "main" }))
+        XCTAssertEqual(mainBefore.behind, 1)
+        XCTAssertFalse(mainBefore.isCurrent)
+
+        // 2. 不切分支，直接快进更新 main！
+        try await repoA.fastForwardUpdateBranch(mainBefore)
+        let statusStillFeature = try await repoA.loadStatus()
+        XCTAssertEqual(statusStillFeature.branchName, "feature/demo")
+        let branchesAfterFF = try await repoA.loadBranches()
+        let mainAfterFF = try XCTUnwrap(branchesAfterFF.first(where: { !$0.isRemote && $0.name == "main" }))
+        XCTAssertEqual(mainAfterFF.behind, 0)
+
+        // 3. 将 feature/demo 直接并入目标分支 main，并自动切回 feature/demo
+        let featureBranch = try XCTUnwrap(branchesAfterFF.first(where: { !$0.isRemote && $0.name == "feature/demo" }))
+        let msg = try await repoA.mergeBranch(
+            source: featureBranch,
+            into: mainAfterFF,
+            updateTargetFirst: false,
+            pushTargetAfter: true,
+            returnToOriginalBranch: true,
+            originalBranchName: "feature/demo"
+        )
+        XCTAssertTrue(msg.contains("已切回 feature/demo"))
+
+        let statusAfterMerge = try await repoA.loadStatus()
+        XCTAssertEqual(statusAfterMerge.branchName, "feature/demo")
+        // 验证 main 分支已包含 feat.txt
+        let mainTree = try await GitRunner.shared.run(["ls-tree", "--name-only", "main"], in: workA)
+        XCTAssertTrue(mainTree.stdoutString.contains("feat.txt"))
+        XCTAssertTrue(mainTree.stdoutString.contains("remote.txt"))
+    }
 }

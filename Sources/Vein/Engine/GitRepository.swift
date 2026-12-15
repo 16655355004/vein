@@ -641,9 +641,12 @@ actor GitRepository {
         return res?.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    /// 提取精简、高信息密度的 Diff 上下文供 AI 生成提交说明：
-    /// 优先使用已暂存改动，若无暂存则回退至工作区未暂存改动与未跟踪文件；自动过滤 lock/生成文件并限制长度。
-    func loadCommitDiffSummary(staged: [FileChange], unstaged: [FileChange]) async -> String {
+    /// 提取分层、按文件均分预算的高完整度 Diff 上下文供 AI 生成提交说明与代码审查：
+    /// 1. 注入当前分支名、近期提交记录风格、仓库级规则文件（若存在）
+    /// 2. 注入完整 `--stat` 文件变更汇总，避免遗漏任何文件
+    /// 3. 按文件独立分配 Diff 预算（总计 ~24,000 字符），避免单个大文件吞掉其余所有文件的改动
+    /// 4. 覆盖最多 12 个新增未跟踪文本文件
+    func loadCommitDiffSummary(staged: [FileChange], unstaged: [FileChange], branchName: String = "") async -> String {
         let useStaged = !staged.isEmpty
         let targetFiles = useStaged ? staged : unstaged
         guard !targetFiles.isEmpty else { return "" }
@@ -654,53 +657,141 @@ actor GitRepository {
         ]
 
         var sections: [String] = []
-        let scopeLabel = useStaged ? "已暂存改动" : "工作区改动（未暂存）"
-        let fileList = targetFiles.prefix(40).map { "[\($0.kind.description)] \($0.path)" }.joined(separator: "\n")
-        sections.append("### \(scopeLabel) 文件列表（共 \(targetFiles.count) 个）：\n\(fileList)")
 
-        let trackedPaths = targetFiles
+        // 1. 仓库分支与近期提交风格参考
+        var metaLines: [String] = []
+        if !branchName.isEmpty {
+            metaLines.append("当前分支：\(branchName)")
+        }
+        if let logRes = try? await runner.run(["log", "-n", "5", "--pretty=format:%s"], in: rootURL, allowFailure: true),
+           logRes.exitCode == 0 {
+            let recentSubjects = logRes.stdoutString
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { "- \($0)" }
+            if !recentSubjects.isEmpty {
+                metaLines.append("近期提交记录（参考模块 scope 与风格）：\n" + recentSubjects.joined(separator: "\n"))
+            }
+        }
+        if let repoRules = readRepositoryCommitRules() {
+            metaLines.append("仓库自定义提交规则：\n\(repoRules)")
+        }
+        if !metaLines.isEmpty {
+            sections.append("### 仓库上下文：\n" + metaLines.joined(separator: "\n"))
+        }
+
+        // 2. 全量变更文件清单（不再 40 个截断，展示完整清单与增删统计）
+        let scopeLabel = useStaged ? "已暂存改动" : "工作区改动（未暂存）"
+        let fileList = targetFiles.prefix(120).map { file -> String in
+            var statText = ""
+            if let adds = file.additions, let dels = file.deletions, (adds > 0 || dels > 0) {
+                statText = " (+\(adds)/-\(dels))"
+            }
+            if let old = file.oldPath {
+                return "[\(file.kind.description)] \(old) -> \(file.path)\(statText)"
+            }
+            return "[\(file.kind.description)] \(file.path)\(statText)"
+        }.joined(separator: "\n")
+        let overflowNote = targetFiles.count > 120 ? "\n… 另有 \(targetFiles.count - 120) 个文件" : ""
+        sections.append("### \(scopeLabel) 全量文件清单（共 \(targetFiles.count) 个）：\n\(fileList)\(overflowNote)")
+
+        // 3. 过滤噪音文件并按文件均分 Diff 预算（总预算 22,000 字符）
+        let trackedFiles = targetFiles
             .filter { $0.kind != .untracked }
-            .map(\.path)
-            .filter { path in
-                let name = (path as NSString).lastPathComponent
+            .filter { file in
+                let name = file.fileName
                 if ignoredNames.contains(name) { return false }
-                if path.hasSuffix(".min.js") || path.hasSuffix(".min.css") || path.hasSuffix(".svg") { return false }
+                if file.path.hasSuffix(".min.js") || file.path.hasSuffix(".min.css") || file.path.hasSuffix(".map") || file.path.hasSuffix(".svg") {
+                    return false
+                }
                 return true
             }
 
-        if !trackedPaths.isEmpty {
-            var diffArgs = ["diff", "--no-ext-diff", "--no-color", "--unified=2", "-M"]
-            if useStaged { diffArgs.append("--cached") }
-            diffArgs.append("--")
-            diffArgs.append(contentsOf: trackedPaths.prefix(25))
+        if !trackedFiles.isEmpty {
+            let totalDiffBudget = 22_000
+            let filesToInspect = Array(trackedFiles.prefix(40))
+            let perFileFairShare = max(700, totalDiffBudget / max(filesToInspect.count, 1))
+            var remainingBudget = totalDiffBudget
+            var diffChunks: [String] = []
 
-            if let res = try? await runner.run(diffArgs, in: rootURL, allowFailure: true) {
-                let rawDiff = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rawDiff.isEmpty {
-                    let maxChars = 9_500
-                    if rawDiff.count > maxChars {
-                        sections.append("### 核心 Diff（已截断）：\n\(rawDiff.prefix(maxChars))\n…（其余部分省略）")
-                    } else {
-                        sections.append("### 核心 Diff：\n\(rawDiff)")
-                    }
+            for file in filesToInspect where remainingBudget > 250 {
+                var diffArgs = ["diff", "--no-ext-diff", "--no-color", "--unified=2", "-M"]
+                if useStaged { diffArgs.append("--cached") }
+                diffArgs.append("--")
+                diffArgs.append(file.path)
+
+                guard let res = try? await runner.run(diffArgs, in: rootURL, allowFailure: true) else { continue }
+                let raw = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { continue }
+
+                // 若单文件很小则全量保留，多余预算留给后续大文件
+                let allowed = min(remainingBudget, max(perFileFairShare, 2_400))
+                let snippet: String
+                if raw.count <= allowed {
+                    snippet = raw
+                } else {
+                    snippet = Self.smartTruncateFileDiff(raw, maxChars: allowed)
                 }
+                diffChunks.append(snippet)
+                remainingBudget -= snippet.count
+            }
+
+            if !diffChunks.isEmpty {
+                sections.append("### 逐文件核心 Diff（已按文件均衡分配上下文）：\n" + diffChunks.joined(separator: "\n\n"))
             }
         }
 
-        // 若包含未跟踪文本文件，附带少量头部片段以帮助 AI 理解新增功能
-        let untrackedFiles = targetFiles.filter { $0.kind == .untracked }.prefix(4)
-        var budget = 2_000
-        for file in untrackedFiles where budget > 200 {
+        // 4. 未跟踪新增文本文件：扩展至最多 12 个、每文件独立配额（总计 4,800 字符）
+        let untrackedFiles = targetFiles.filter { $0.kind == .untracked && !ignoredNames.contains($0.fileName) }.prefix(12)
+        var untrackedBudget = 4_800
+        let perUntrackedShare = max(450, untrackedBudget / max(untrackedFiles.count, 1))
+        for file in untrackedFiles where untrackedBudget > 200 {
             let url = rootURL.appendingPathComponent(file.path)
             if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
                !data.prefix(2048).contains(0) {
-                let snippet = String(decoding: data.prefix(budget), as: UTF8.self)
-                sections.append("### 新增文件 \(file.path) 片段：\n\(snippet)")
-                budget -= snippet.count
+                let takeLimit = min(untrackedBudget, max(perUntrackedShare, 900))
+                let text = String(decoding: data.prefix(takeLimit * 2), as: UTF8.self)
+                let clipped = text.count > takeLimit ? String(text.prefix(takeLimit)) + "\n…（新增文件其余内容省略）" : text
+                sections.append("### 新增文件 \(file.path) 内容片段：\n\(clipped)")
+                untrackedBudget -= clipped.count
             }
         }
 
         return sections.joined(separator: "\n\n")
+    }
+
+    /// 裁剪单个大文件的 Diff 时，尽量保留前部核心变更与后部所有 `@@` 函数上下文头，避免遗漏模块结构。
+    static func smartTruncateFileDiff(_ raw: String, maxChars: Int) -> String {
+        guard raw.count > maxChars, maxChars > 200 else { return raw }
+        let headBudget = Int(Double(maxChars) * 0.78)
+        let head = String(raw.prefix(headBudget))
+        let tail = String(raw.dropFirst(headBudget))
+        let remainingHunks = tail
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .filter { $0.hasPrefix("@@ ") }
+            .prefix(8)
+            .map(String.init)
+        if remainingHunks.isEmpty {
+            return head + "\n…（此文件其余 Diff 已省略）"
+        }
+        return head + "\n…（此文件其余变更位置概览）：\n" + remainingHunks.joined(separator: "\n")
+    }
+
+    private func readRepositoryCommitRules() -> String? {
+        let candidates = [
+            ".vein-commit-rules",
+            ".qoder/rules/commit.md",
+            ".qoder/rules/git-commit.md"
+        ]
+        for rel in candidates {
+            let url = rootURL.appendingPathComponent(rel)
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return String(trimmed.prefix(1200))
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Branches & Remotes
@@ -802,6 +893,103 @@ actor GitRepository {
     func rebase(onto branchName: String) async throws {
         _ = try await runner.run(["rebase", branchName], in: rootURL)
         invalidateDiffCache()
+    }
+
+    /// 无需切换当前分支，直接将非当前本地分支快进更新到其上游远程分支最新提交（等同 Fork 的 Update Branch）。
+    func fastForwardUpdateBranch(_ branch: BranchInfo) async throws {
+        guard !branch.isRemote else { return }
+        if branch.isCurrent {
+            try await pull(strategy: .ffOnly)
+            return
+        }
+        let remoteName: String
+        let remoteBranch: String
+        if let upstream = branch.upstream,
+           let slashIdx = upstream.firstIndex(of: "/") {
+            remoteName = String(upstream[..<slashIdx])
+            remoteBranch = String(upstream[upstream.index(after: slashIdx)...])
+        } else {
+            remoteName = "origin"
+            remoteBranch = branch.name
+        }
+        _ = try await runner.run(["fetch", remoteName, "\(remoteBranch):\(branch.name)"], in: rootURL)
+        invalidateDiffCache()
+    }
+
+    /// 将源分支并入指定目标分支（支持合并前自动更新目标分支、合并后推送、以及合并完成后自动切回原分支）。
+    func mergeBranch(
+        source: BranchInfo,
+        into target: BranchInfo,
+        updateTargetFirst: Bool,
+        pushTargetAfter: Bool,
+        returnToOriginalBranch: Bool,
+        originalBranchName: String?
+    ) async throws -> String {
+        guard !target.isRemote else {
+            throw GitError.commandFailed(command: "merge", exitCode: 1, stderr: "目标分支必须是本地分支")
+        }
+
+        if updateTargetFirst {
+            _ = try? await runner.run(["fetch", "--all", "--prune"], in: rootURL, allowFailure: true)
+            if !source.isRemote && !source.isCurrent && source.behind > 0 {
+                try? await fastForwardUpdateBranch(source)
+            }
+        }
+
+        let switchedToTarget = !target.isCurrent
+        if switchedToTarget {
+            _ = try await runner.run(["checkout", target.name], in: rootURL)
+        }
+
+        if updateTargetFirst {
+            if target.upstream != nil {
+                _ = try await runner.run(["pull", "--ff-only"], in: rootURL)
+            }
+        }
+
+        // 执行合并；若冲突会直接抛出错误并停留在目标分支供冲突解决器处理
+        _ = try await runner.run(["merge", "--no-edit", source.name], in: rootURL)
+
+        var summary = "已将 \(source.name) 并入 \(target.name)"
+        if pushTargetAfter {
+            try await push(branchName: target.name, hasUpstream: target.upstream != nil, forceWithLease: false)
+            summary += "并已推送"
+        }
+
+        if returnToOriginalBranch,
+           switchedToTarget,
+           let orig = originalBranchName,
+           !orig.isEmpty,
+           orig != target.name {
+            _ = try await runner.run(["checkout", orig], in: rootURL)
+            summary += "（已切回 \(orig)）"
+        }
+
+        invalidateDiffCache()
+        return summary
+    }
+
+    // MARK: - Submodules
+
+    func loadSubmodules() async throws -> [SubmoduleInfo] {
+        let gitmodules = rootURL.appendingPathComponent(".gitmodules")
+        guard FileManager.default.fileExists(atPath: gitmodules.path) else { return [] }
+        let res = try await runner.run(["submodule", "status"], in: rootURL, allowFailure: true)
+        guard res.exitCode == 0 else { return [] }
+        var items: [SubmoduleInfo] = []
+        for rawLine in res.stdoutString.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine)
+            guard line.count > 2 else { continue }
+            let statusChar = line.first ?? " "
+            let rest = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+            let parts = rest.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard parts.count >= 2 else { continue }
+            let hash = String(parts[0].prefix(7))
+            let path = String(parts[1])
+            let desc = parts.count >= 3 ? String(parts[2]).trimmingCharacters(in: CharacterSet(charactersIn: "()")) : ""
+            items.append(SubmoduleInfo(path: path, commitHash: hash, statusChar: statusChar, describe: desc))
+        }
+        return items
     }
 
     func fetch() async throws {

@@ -323,6 +323,12 @@ private struct CommitComposerView: View {
         }
     }
 
+    private var composerHeight: CGFloat {
+        let newlineCount = appState.commitMessage.filter { $0 == "\n" }.count
+        let estimatedLines = max(3, newlineCount + 2)
+        return min(max(CGFloat(estimatedLines) * 18 + 16, 72), 196)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
@@ -336,10 +342,10 @@ private struct CommitComposerView: View {
                 }
 
                 CommitTextView(text: $appState.commitMessage)
-                    .padding(.trailing, 24)
-                    .frame(minHeight: 64, maxHeight: 98)
+                    .padding(.trailing, 26)
+                    .frame(height: composerHeight)
 
-                // 输入框右上角极简 AI 生成按钮
+                // 输入框右上角极简 AI 生成按钮（右键可切换详略模式与语言）
                 VStack {
                     HStack {
                         Spacer()
@@ -368,7 +374,38 @@ private struct CommitComposerView: View {
                         .buttonStyle(.plain)
                         .onHover { isAIHovered = $0 }
                         .disabled(!appState.status.hasChanges && !aiCommit.isGenerating)
-                        .help(aiCommit.isGenerating ? "点击取消 AI 生成" : "AI 生成提交说明 (⌥⌘G)")
+                        .help(aiCommit.isGenerating ? "点击取消 AI 生成" : "AI 生成提交说明（\(aiCommit.config.detailLevel.label)·\(aiCommit.config.language.label)，⌥⌘G，右键切换风格）")
+                        .contextMenu {
+                            ForEach(AICommitDetailLevel.allCases) { level in
+                                Button {
+                                    aiCommit.setDetailLevel(level)
+                                    appState.generateAICommitMessage()
+                                } label: {
+                                    if aiCommit.config.detailLevel == level {
+                                        Label("以「\(level.label)」模式生成", systemImage: "checkmark")
+                                    } else {
+                                        Text("以「\(level.label)」模式生成")
+                                    }
+                                }
+                            }
+                            Divider()
+                            ForEach(AICommitLanguage.allCases) { lang in
+                                Button {
+                                    aiCommit.setLanguage(lang)
+                                    appState.generateAICommitMessage()
+                                } label: {
+                                    if aiCommit.config.language == lang {
+                                        Label("语言：\(lang.label)", systemImage: "checkmark")
+                                    } else {
+                                        Text("语言：\(lang.label)")
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("AI 接口与规则设置…") {
+                                appState.openAISettings(autoGenerateOnSave: false)
+                            }
+                        }
                         .padding(5)
                     }
                     Spacer()

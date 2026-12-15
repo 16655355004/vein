@@ -4,13 +4,13 @@ import SwiftUI
 
 struct RepoSwitcherPopover: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var workspace: WorkspaceManager
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("仓库列表")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.5)
+                Text("仓库列表（点击在新标签页打开/切换）")
+                    .font(.system(size: 10.2, weight: .semibold))
                     .foregroundColor(VeinTheme.textMuted)
                 Spacer()
                 HStack(spacing: 10) {
@@ -30,7 +30,7 @@ struct RepoSwitcherPopover: View {
 
                     Button {
                         appState.isRepoPopoverOpen = false
-                        appState.openRepositoryDialog()
+                        workspace.openRepositoryDialog(inNewTab: true)
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "plus")
@@ -50,21 +50,22 @@ struct RepoSwitcherPopover: View {
 
             ScrollView {
                 VStack(spacing: 2) {
-                    if appState.recentRepos.isEmpty {
+                    if workspace.recentRepos.isEmpty {
                         Text("暂无最近打开的仓库")
                             .font(.system(size: 12))
                             .foregroundColor(VeinTheme.textMuted)
                             .padding(16)
                     } else {
-                        ForEach(appState.recentRepos) { repo in
+                        ForEach(workspace.recentRepos) { repo in
                             let isCurrent = appState.currentRepo?.path == repo.path
+                            let isOpenInTab = workspace.tabs.contains(where: { $0.currentRepo?.path == repo.path })
                             Button {
                                 appState.isRepoPopoverOpen = false
-                                appState.openRepository(at: repo.url)
+                                workspace.openRepository(at: repo.url, inNewTab: true)
                             } label: {
                                 HStack(spacing: 8) {
                                     Circle()
-                                        .fill(isCurrent ? VeinTheme.accent : Color.clear)
+                                        .fill(isCurrent ? VeinTheme.accent : (isOpenInTab ? VeinTheme.addText : Color.clear))
                                         .frame(width: 6, height: 6)
 
                                     VStack(alignment: .leading, spacing: 1) {
@@ -79,6 +80,16 @@ struct RepoSwitcherPopover: View {
                                     }
 
                                     Spacer()
+
+                                    if isOpenInTab && !isCurrent {
+                                        Text("已打开")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundColor(VeinTheme.addText)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(VeinTheme.addText.opacity(0.13))
+                                            .clipShape(Capsule())
+                                    }
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
@@ -87,6 +98,20 @@ struct RepoSwitcherPopover: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("在新标签页打开") {
+                                    appState.isRepoPopoverOpen = false
+                                    workspace.openRepository(at: repo.url, inNewTab: true)
+                                }
+                                Button("在当前标签页打开") {
+                                    appState.isRepoPopoverOpen = false
+                                    workspace.openRepository(at: repo.url, inNewTab: false)
+                                }
+                                Divider()
+                                Button("从最近列表移除", role: .destructive) {
+                                    workspace.removeRecentRepo(repo)
+                                }
+                            }
                         }
                     }
                 }
@@ -420,27 +445,31 @@ private struct BranchRowItem: View {
 
             if !branch.isCurrent && isHovered {
                 HStack(spacing: 4) {
-                    Button("合并") {
-                        appState.mergeBranch(branch)
+                    if !branch.isRemote && branch.behind > 0 {
+                        Button("更新↓\(branch.behind)") {
+                            appState.updateBranchFastForward(branch)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(VeinTheme.modText)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(VeinTheme.modText.opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .help("不切分支，快进更新 \(branch.name)")
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.2, weight: .medium))
-                    .foregroundColor(VeinTheme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(VeinTheme.elevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
 
-                    Button("变基") {
-                        appState.rebaseBranch(branch)
+                    Button("并入…") {
+                        appState.openMergeIntoBranchSheet(source: branch)
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.2, weight: .medium))
-                    .foregroundColor(VeinTheme.textSecondary)
+                    .foregroundColor(VeinTheme.accent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(VeinTheme.elevated)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .help("将 \(branch.name) 并入指定分支")
 
                     if !branch.isRemote {
                         Button {
@@ -455,9 +484,21 @@ private struct BranchRowItem: View {
                     }
                 }
             } else {
-                Text(branch.commitHash)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(VeinTheme.textMuted)
+                HStack(spacing: 5) {
+                    if !branch.isRemote && branch.ahead > 0 {
+                        Text("\(branch.ahead)↑")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundColor(VeinTheme.addText)
+                    }
+                    if !branch.isRemote && branch.behind > 0 {
+                        Text("\(branch.behind)↓")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundColor(VeinTheme.modText)
+                    }
+                    Text(branch.commitHash)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(VeinTheme.textMuted)
+                }
             }
         }
         .padding(.horizontal, 8)
@@ -474,10 +515,21 @@ private struct BranchRowItem: View {
         .contextMenu {
             if !branch.isCurrent {
                 Button("切换到 \(branch.name)") { appState.checkoutBranch(branch) }
+                if !branch.isRemote && branch.behind > 0 {
+                    Button("快进更新 \(branch.name)（不切分支，↓\(branch.behind)）") {
+                        appState.updateBranchFastForward(branch)
+                    }
+                    Button("先更新再合并到当前分支") {
+                        appState.updateAndMergeIntoCurrent(branch)
+                    }
+                }
                 Button("合并到当前分支") { appState.mergeBranch(branch) }
                 Button("将当前分支变基到 \(branch.name)") { appState.rebaseBranch(branch) }
-                Divider()
             }
+            Button("并入指定分支…") {
+                appState.openMergeIntoBranchSheet(source: branch)
+            }
+            Divider()
             Button("复制分支名") {
                 appState.copyToClipboard(branch.name, label: "已复制分支名")
             }
@@ -553,7 +605,7 @@ struct NewBranchSheet: View {
     }
 }
 
-// MARK: - AI 提交说明设置弹窗（OpenAI 兼容接口 + 内置 DeepSeek 预设）
+// MARK: - AI 提交说明与审查设置弹窗（多厂商预设 + 详略模式 + 自定义规范）
 
 struct AISettingsSheet: View {
     @EnvironmentObject var appState: AppState
@@ -562,9 +614,12 @@ struct AISettingsSheet: View {
     @State private var baseURL: String = ""
     @State private var model: String = ""
     @State private var apiKey: String = ""
+    @State private var detailLevel: AICommitDetailLevel = .detailed
+    @State private var language: AICommitLanguage = .chinese
+    @State private var customRules: String = ""
     @FocusState private var focusedField: Field?
 
-    enum Field { case baseURL, model, apiKey }
+    enum Field { case baseURL, model, apiKey, customRules }
 
     private var isEndpointValid: Bool {
         AIConfig.normalizeCompletionsURL(baseURL) != nil
@@ -581,35 +636,43 @@ struct AISettingsSheet: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundColor(VeinTheme.accent)
-                    Text("AI 提交说明设置")
+                    Text("AI 接口与提交风格设置")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundColor(VeinTheme.textPrimary)
                 }
 
                 Spacer()
-
-                Button {
-                    baseURL = AIConfig.defaultBaseURL
-                    model = AIConfig.defaultModel
-                } label: {
-                    Text("填入 DeepSeek 默认")
-                        .font(.system(size: 10.8, weight: .medium))
-                        .foregroundColor(VeinTheme.accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(VeinTheme.accent.opacity(0.13))
-                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                }
-                .buttonStyle(.plain)
             }
 
-            Text("兼容任意 OpenAI 格式接口（如 DeepSeek、OpenAI、通义、本地 Ollama）。API Key 仅安全保存在本机 macOS 钥匙串。")
-                .font(.system(size: 11.2))
-                .foregroundColor(VeinTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            // 多厂商一键预设（DeepSeek / 通义千问 / OpenAI / Ollama）
+            HStack(spacing: 6) {
+                Text("快速预设")
+                    .font(.system(size: 10.8, weight: .medium))
+                    .foregroundColor(VeinTheme.textMuted)
+                ForEach(AIProviderPreset.presets) { preset in
+                    let matched = baseURL.trimmingCharacters(in: .whitespacesAndNewlines) == preset.baseURL
+                    Button {
+                        baseURL = preset.baseURL
+                        model = preset.model
+                    } label: {
+                        Text(preset.name)
+                            .font(.system(size: 10.6, weight: matched ? .semibold : .medium))
+                            .foregroundColor(matched ? VeinTheme.accent : VeinTheme.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(matched ? VeinTheme.accent.opacity(0.14) : VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    .stroke(matched ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 10) {
-                fieldBlock(title: "API 地址") {
+                fieldBlock(title: "API 地址（兼容 OpenAI 格式）") {
                     TextField("https://api.deepseek.com/v1", text: $baseURL)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.2, design: .monospaced))
@@ -617,21 +680,65 @@ struct AISettingsSheet: View {
                         .focused($focusedField, equals: .baseURL)
                 }
 
-                fieldBlock(title: "模型名称") {
-                    TextField("deepseek-chat", text: $model)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.2, design: .monospaced))
-                        .foregroundColor(VeinTheme.textPrimary)
-                        .focused($focusedField, equals: .model)
+                HStack(spacing: 10) {
+                    fieldBlock(title: "模型名称") {
+                        TextField("deepseek-chat", text: $model)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.2, design: .monospaced))
+                            .foregroundColor(VeinTheme.textPrimary)
+                            .focused($focusedField, equals: .model)
+                    }
+
+                    fieldBlock(title: "API Key（存于钥匙串）") {
+                        SecureField("sk-…（Ollama 可留空）", text: $apiKey)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.2, design: .monospaced))
+                            .foregroundColor(VeinTheme.textPrimary)
+                            .focused($focusedField, equals: .apiKey)
+                            .onSubmit { saveAndClose() }
+                    }
                 }
 
-                fieldBlock(title: "API Key") {
-                    SecureField("sk-…（本机 Ollama 可留空）", text: $apiKey)
+                // 详略程度 + 输出语言
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("生成详略度")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(VeinTheme.textSecondary)
+                        Picker("", selection: $detailLevel) {
+                            ForEach(AICommitDetailLevel.allCases) { level in
+                                Text(level.label).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("输出语言")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(VeinTheme.textSecondary)
+                        Picker("", selection: $language) {
+                            ForEach(AICommitLanguage.allCases) { lang in
+                                Text(lang.label).tag(lang)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 140)
+                    }
+                }
+
+                Text(detailLevel.description)
+                    .font(.system(size: 10.8))
+                    .foregroundColor(VeinTheme.textMuted)
+
+                fieldBlock(title: "自定义提交规范（可选，也支持仓库内 .vein-commit-rules）") {
+                    TextField("例如：每条正文带模块名、开头加 Emoji 或关联 Jira 单号…", text: $customRules)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.2, design: .monospaced))
+                        .font(.system(size: 11.8))
                         .foregroundColor(VeinTheme.textPrimary)
-                        .focused($focusedField, equals: .apiKey)
-                        .onSubmit { saveAndClose() }
+                        .focused($focusedField, equals: .customRules)
                 }
             }
 
@@ -659,12 +766,15 @@ struct AISettingsSheet: View {
             .padding(.top, 2)
         }
         .padding(18)
-        .frame(width: 400)
+        .frame(width: 470)
         .background(VeinTheme.sidebar)
         .onAppear {
             baseURL = aiCommit.config.baseURL
             model = aiCommit.config.model
             apiKey = aiCommit.config.apiKey
+            detailLevel = aiCommit.config.detailLevel
+            language = aiCommit.config.language
+            customRules = aiCommit.config.customRules
             focusedField = apiKey.isEmpty ? .apiKey : .baseURL
         }
     }
@@ -693,14 +803,21 @@ struct AISettingsSheet: View {
         let shouldReview = appState.reviewAIAfterSettingsSave
         appState.generateAIAfterSettingsSave = false
         appState.reviewAIAfterSettingsSave = false
-        aiCommit.saveConfig(baseURL: baseURL, model: model, apiKey: apiKey)
+        aiCommit.saveConfig(
+            baseURL: baseURL,
+            model: model,
+            apiKey: apiKey,
+            detailLevel: detailLevel,
+            language: language,
+            customRules: customRules
+        )
         appState.isAISettingsSheetOpen = false
         if shouldGenerate && aiCommit.config.isConfigured {
             appState.generateAICommitMessage()
         } else if shouldReview && aiCommit.config.isConfigured {
             appState.reviewChangesWithAI()
         } else {
-            appState.showToast("已保存 AI 接口配置")
+            appState.showToast("已保存 AI 接口与提交风格配置")
         }
     }
 }

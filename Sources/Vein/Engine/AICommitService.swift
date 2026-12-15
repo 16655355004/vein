@@ -1,6 +1,20 @@
 import Foundation
 import Security
 
+struct AIProviderPreset: Identifiable {
+    let id: String
+    let name: String
+    let baseURL: String
+    let model: String
+
+    static let presets: [AIProviderPreset] = [
+        AIProviderPreset(id: "deepseek", name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat"),
+        AIProviderPreset(id: "qwen", name: "通义千问", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus"),
+        AIProviderPreset(id: "openai", name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini"),
+        AIProviderPreset(id: "ollama", name: "本地 Ollama", baseURL: "http://localhost:11434/v1", model: "qwen2.5-coder:7b")
+    ]
+}
+
 struct AIConfig: Equatable {
     static let defaultBaseURL = "https://api.deepseek.com/v1"
     static let defaultModel = "deepseek-chat"
@@ -8,6 +22,9 @@ struct AIConfig: Equatable {
     var baseURL: String
     var model: String
     var apiKey: String
+    var detailLevel: AICommitDetailLevel = .detailed
+    var language: AICommitLanguage = .chinese
+    var customRules: String = ""
 
     var isConfigured: Bool {
         !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -24,6 +41,7 @@ struct AIConfig: Equatable {
     /// 规范化 OpenAI 兼容接口地址，支持填入：
     /// - https://api.deepseek.com
     /// - https://api.deepseek.com/v1
+    /// - https://dashscope.aliyuncs.com/compatible-mode/v1
     /// - https://api.deepseek.com/v1/chat/completions
     var normalizedCompletionsURL: URL? {
         Self.normalizeCompletionsURL(baseURL)
@@ -39,7 +57,7 @@ struct AIConfig: Equatable {
         let targetString: String
         if trimmed.hasSuffix("/chat/completions") {
             targetString = trimmed
-        } else if trimmed.hasSuffix("/v1") || trimmed.hasSuffix("/v1beta") || trimmed.hasSuffix("/openai") {
+        } else if trimmed.hasSuffix("/v1") || trimmed.hasSuffix("/v1beta") || trimmed.hasSuffix("/openai") || trimmed.hasSuffix("/compatible-mode/v1") {
             targetString = trimmed + "/chat/completions"
         } else {
             targetString = trimmed + "/v1/chat/completions"
@@ -76,7 +94,7 @@ enum AICommitError: LocalizedError {
         case .invalidEndpoint:
             return "API 地址无效（仅支持 https:// 或本机 localhost）"
         case .emptyDiff:
-            return "当前没有可用于生成提交说明的代码改动"
+            return "当前没有可用于分析的代码改动"
         case .httpError(let code, let detail):
             return detail.isEmpty ? "AI 请求失败 (HTTP \(code))" : "AI 请求失败 (\(code))：\(detail)"
         case .invalidResponse:
@@ -85,7 +103,7 @@ enum AICommitError: LocalizedError {
     }
 }
 
-/// 轻量级 OpenAI 兼容接口客户端（内置 DeepSeek 默认预设，API Key 存于 macOS 钥匙串）。
+/// 轻量级 OpenAI 兼容接口客户端（支持 SSE 流式输出、思考模型标签清理、多档详略与多厂商预设，API Key 存于 macOS 钥匙串）。
 @MainActor
 final class AICommitService: ObservableObject {
     @Published var config: AIConfig
@@ -94,6 +112,9 @@ final class AICommitService: ObservableObject {
 
     private static let baseURLKey = "com.vein.ai.baseURL"
     private static let modelKey = "com.vein.ai.model"
+    private static let detailLevelKey = "com.vein.ai.detailLevel"
+    private static let languageKey = "com.vein.ai.language"
+    private static let customRulesKey = "com.vein.ai.customRules"
     private static let keychainService = "com.vein.git.ai"
     private static let keychainAccount = "openai_compatible_api_key"
 
@@ -104,27 +125,65 @@ final class AICommitService: ObservableObject {
         let savedBase = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? AIConfig.defaultBaseURL
         let savedModel = UserDefaults.standard.string(forKey: Self.modelKey) ?? AIConfig.defaultModel
         let savedKey = Self.readKeychainKey() ?? ""
-        self.config = AIConfig(baseURL: savedBase, model: savedModel, apiKey: savedKey)
+        let savedDetail = UserDefaults.standard.string(forKey: Self.detailLevelKey)
+            .flatMap(AICommitDetailLevel.init(rawValue:)) ?? .detailed
+        let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
+            .flatMap(AICommitLanguage.init(rawValue:)) ?? .chinese
+        let savedRules = UserDefaults.standard.string(forKey: Self.customRulesKey) ?? ""
+
+        self.config = AIConfig(
+            baseURL: savedBase,
+            model: savedModel,
+            apiKey: savedKey,
+            detailLevel: savedDetail,
+            language: savedLang,
+            customRules: savedRules
+        )
     }
 
-    func saveConfig(baseURL: String, model: String, apiKey: String) {
+    func saveConfig(
+        baseURL: String,
+        model: String,
+        apiKey: String,
+        detailLevel: AICommitDetailLevel? = nil,
+        language: AICommitLanguage? = nil,
+        customRules: String? = nil
+    ) {
         let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let finalBase = cleanBase.isEmpty ? AIConfig.defaultBaseURL : cleanBase
         let finalModel = cleanModel.isEmpty ? AIConfig.defaultModel : cleanModel
+        let finalDetail = detailLevel ?? config.detailLevel
+        let finalLang = language ?? config.language
+        let finalRules = (customRules ?? config.customRules).trimmingCharacters(in: .whitespacesAndNewlines)
 
         UserDefaults.standard.set(finalBase, forKey: Self.baseURLKey)
         UserDefaults.standard.set(finalModel, forKey: Self.modelKey)
+        UserDefaults.standard.set(finalDetail.rawValue, forKey: Self.detailLevelKey)
+        UserDefaults.standard.set(finalLang.rawValue, forKey: Self.languageKey)
+        UserDefaults.standard.set(finalRules, forKey: Self.customRulesKey)
         Self.saveKeychainKey(cleanKey)
 
-        self.config = AIConfig(baseURL: finalBase, model: finalModel, apiKey: cleanKey)
+        self.config = AIConfig(
+            baseURL: finalBase,
+            model: finalModel,
+            apiKey: cleanKey,
+            detailLevel: finalDetail,
+            language: finalLang,
+            customRules: finalRules
+        )
     }
 
-    func resetToDeepSeekPreset() {
-        config.baseURL = AIConfig.defaultBaseURL
-        config.model = AIConfig.defaultModel
+    func setDetailLevel(_ level: AICommitDetailLevel) {
+        config.detailLevel = level
+        UserDefaults.standard.set(level.rawValue, forKey: Self.detailLevelKey)
+    }
+
+    func setLanguage(_ language: AICommitLanguage) {
+        config.language = language
+        UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
     }
 
     func cancel() {
@@ -137,6 +196,46 @@ final class AICommitService: ObservableObject {
         reviewTask?.cancel()
         reviewTask = nil
         isReviewing = false
+    }
+
+    func generateCommitMessage(
+        from diffContext: String,
+        onPartial: (@MainActor (String) -> Void)? = nil
+    ) async throws -> String {
+        guard config.isConfigured else {
+            throw AICommitError.notConfigured
+        }
+        guard let endpointURL = config.normalizedCompletionsURL else {
+            throw AICommitError.invalidEndpoint
+        }
+        let trimmedDiff = diffContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDiff.isEmpty else {
+            throw AICommitError.emptyDiff
+        }
+
+        activeTask?.cancel()
+        isGenerating = true
+        defer { isGenerating = false }
+
+        let currentConfig = config
+        let task = Task.detached(priority: .userInitiated) { () throws -> String in
+            try await Self.requestCommitMessageStreaming(
+                endpointURL: endpointURL,
+                config: currentConfig,
+                diffContext: trimmedDiff,
+                onPartial: { partial in
+                    if let onPartial {
+                        Task { @MainActor in
+                            onPartial(partial)
+                        }
+                    }
+                }
+            )
+        }
+        activeTask = task
+        let result = try await task.value
+        activeTask = nil
+        return result
     }
 
     func reviewDiff(from diffContext: String) async throws -> String {
@@ -170,64 +269,197 @@ final class AICommitService: ObservableObject {
         return result
     }
 
-    func generateCommitMessage(from diffContext: String) async throws -> String {
-        guard config.isConfigured else {
-            throw AICommitError.notConfigured
-        }
-        guard let endpointURL = config.normalizedCompletionsURL else {
-            throw AICommitError.invalidEndpoint
-        }
-        let trimmedDiff = diffContext.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedDiff.isEmpty else {
-            throw AICommitError.emptyDiff
+    // MARK: - Prompt Builder (Qoder / 通义灵码级完整结构)
+
+    nonisolated static func buildCommitSystemPrompt(config: AIConfig) -> String {
+        let langInstruction: String
+        switch config.language {
+        case .chinese:
+            langInstruction = "请使用自然、准确、专业的简体中文编写摘要与正文（Conventional Commits 的类型和代码标识符/文件名保留英文）。"
+        case .english:
+            langInstruction = "Write the commit subject and body in clear, concise, imperative English following Conventional Commits."
         }
 
-        activeTask?.cancel()
-        isGenerating = true
-        defer { isGenerating = false }
-
-        let currentConfig = config
-        let task = Task.detached(priority: .userInitiated) { () throws -> String in
-            try await Self.requestCommitMessage(
-                endpointURL: endpointURL,
-                model: currentConfig.model.trimmingCharacters(in: .whitespacesAndNewlines),
-                apiKey: currentConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                diffContext: trimmedDiff
-            )
+        let structureInstruction: String
+        switch config.detailLevel {
+        case .detailed:
+            structureInstruction = """
+            格式与完整度要求（详细模式）：
+            1. 第一行标题：`<type>(<scope>): <清晰完整的核心摘要>`（type 仅限 feat / fix / refactor / perf / style / docs / chore / test / build / ci；scope 为主要影响模块名，多个模块时可省略 scope；标题控制在 55 字以内，不加句号）。
+            2. 空一行后，必须输出结构化变更要点清单（使用 `- ` 列表），完整覆盖本次改动涉及的所有重要模块与文件变更，既说明「改了什么」也点明「解决什么问题 / 带来什么能力」，条数根据实际改动模块决定（通常 2~8 条，不遗漏关键文件，也不堆砌无意义的逐行流水账）。
+            3. 如存在破坏性变更或关键注意事项，可在最后用一条 `- 注意：...` 简明标出。
+            """
+        case .standard:
+            structureInstruction = """
+            格式与完整度要求（标准模式）：
+            1. 第一行标题：`<type>(<scope>): <简明核心摘要>`（type 仅限 feat / fix / refactor / perf / style / docs / chore / test / build / ci，控制在 50 字以内）。
+            2. 若改动仅涉及单一微调，可只输出标题行；若涉及多个文件或功能点，在空一行后使用 `- ` 列出 2~5 条核心改动要点，覆盖主要变更模块。
+            """
+        case .concise:
+            structureInstruction = """
+            格式与完整度要求（精简模式）：
+            仅输出一行 `<type>(<scope>): <简明核心摘要>`（type 仅限 feat / fix / refactor / perf / style / docs / chore / test / build / ci，控制在 50 字以内，不要输出正文列表）。
+            """
         }
-        activeTask = task
-        let result = try await task.value
-        activeTask = nil
-        return result
+
+        var prompt = """
+        你是一名资深软件工程师，擅长像通义灵码 / Qoder 一样根据完整的 Git 变更上下文生成准确、规范、不遗漏关键改动的 Git Commit Message。
+        \(langInstruction)
+        \(structureInstruction)
+        通用约束：
+        - 仔细阅读全量文件清单、逐文件 Diff、当前分支名与近期提交记录，保证所有重要模块变更都被准确概括，不要只看第一个文件就草草总结。
+        - 只输出纯文本 Git 提交说明本身，绝对不要包裹 Markdown 代码块（```）、引号或任何额外开场白/解释。
+        """
+
+        let extra = config.customRules.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty {
+            prompt += "\n\n用户自定义提交规范（优先遵守）：\n\(extra)"
+        }
+        return prompt
     }
 
-    nonisolated private static func requestCommitMessage(
+    nonisolated private static func maxTokens(for level: AICommitDetailLevel) -> Int {
+        switch level {
+        case .detailed: return 1500
+        case .standard: return 900
+        case .concise: return 260
+        }
+    }
+
+    // MARK: - SSE Streaming Request with Non-Stream Fallback
+
+    nonisolated private static func requestCommitMessageStreaming(
         endpointURL: URL,
-        model: String,
-        apiKey: String,
-        diffContext: String
+        config: AIConfig,
+        diffContext: String,
+        onPartial: @Sendable (String) -> Void
     ) async throws -> String {
-        let systemPrompt = """
-        你是一名资深软件工程师。请根据提供的 Git 改动内容，生成一条简洁、准确、规范的中文 Git 提交说明（Conventional Commits 格式）。
-        要求：
-        1. 第一行格式为：<类型>: <简明中文摘要>（类型仅限 feat / fix / refactor / perf / style / docs / chore / test / build），控制在 45 字以内。
-        2. 若改动仅涉及单一清晰主题，只输出这一行；若涉及多个明显模块，可在空一行后用最多 3 条简短 `- ` 要点补充。
-        3. 只输出纯文本提交说明本身，不要包含任何解释、前后缀、引号或 Markdown 代码块标记。
-        """
+        let systemPrompt = buildCommitSystemPrompt(config: config)
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokenLimit = maxTokens(for: config.detailLevel)
 
         let payload: [String: Any] = [
             "model": model,
             "temperature": 0.2,
-            "max_tokens": 220,
+            "max_tokens": tokenLimit,
+            "stream": true,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": "请根据以下 Git 改动生成提交说明：\n\n\(diffContext)"]
+                ["role": "user", "content": "请根据以下完整 Git 变更上下文生成规范、完整的提交说明：\n\n\(diffContext)"]
             ]
         ]
 
         var request = URLRequest(url: endpointURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 25
+        request.timeoutInterval = 45
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("Vein-Git-Client", forHTTPHeaderField: "User-Agent")
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try Task.checkCancellation()
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var errData = Data()
+            for try await b in bytes {
+                errData.append(b)
+                if errData.count >= 4096 { break }
+            }
+            let errMsg = extractErrorMessage(from: errData)
+            throw AICommitError.httpError(http.statusCode, errMsg)
+        }
+
+        let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if contentType.contains("application/json") {
+            // 某些代理即使请求 stream: true 也直接返回一次性 JSON，自动兼容解析
+            var jsonData = Data()
+            for try await b in bytes {
+                jsonData.append(b)
+            }
+            if let text = extractNonStreamContent(from: jsonData) {
+                let cleaned = cleanGeneratedMessage(text)
+                if !cleaned.isEmpty {
+                    onPartial(cleaned)
+                    return cleaned
+                }
+            }
+            throw AICommitError.invalidResponse
+        }
+
+        var rawAccumulated = ""
+        var lastEmitted = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard trimmed.hasPrefix("data:") else { continue }
+            let dataPart = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if dataPart == "[DONE]" { break }
+            guard let chunkData = dataPart.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: chunkData) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let first = choices.first else {
+                continue
+            }
+
+            if let delta = first["delta"] as? [String: Any],
+               let contentPiece = delta["content"] as? String,
+               !contentPiece.isEmpty {
+                rawAccumulated.append(contentPiece)
+                let visible = cleanStreamingPreview(rawAccumulated)
+                if !visible.isEmpty && visible != lastEmitted {
+                    lastEmitted = visible
+                    onPartial(visible)
+                }
+            } else if let message = first["message"] as? [String: Any],
+                      let fullPiece = message["content"] as? String,
+                      !fullPiece.isEmpty {
+                rawAccumulated.append(fullPiece)
+            }
+        }
+
+        let cleaned = cleanGeneratedMessage(rawAccumulated)
+        if !cleaned.isEmpty {
+            return cleaned
+        }
+
+        // 流式返回为空时自动降级一次非流式请求，保证最大兼容性
+        return try await requestCommitMessageNonStreaming(
+            endpointURL: endpointURL,
+            model: model,
+            apiKey: apiKey,
+            systemPrompt: systemPrompt,
+            diffContext: diffContext,
+            maxTokens: tokenLimit
+        )
+    }
+
+    nonisolated private static func requestCommitMessageNonStreaming(
+        endpointURL: URL,
+        model: String,
+        apiKey: String,
+        systemPrompt: String,
+        diffContext: String,
+        maxTokens: Int
+    ) async throws -> String {
+        let payload: [String: Any] = [
+            "model": model,
+            "temperature": 0.2,
+            "max_tokens": maxTokens,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": "请根据以下完整 Git 变更上下文生成规范、完整的提交说明：\n\n\(diffContext)"]
+            ]
+        ]
+
+        var request = URLRequest(url: endpointURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 45
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Vein-Git-Client", forHTTPHeaderField: "User-Agent")
         if !apiKey.isEmpty {
@@ -243,19 +475,25 @@ final class AICommitService: ObservableObject {
             throw AICommitError.httpError(http.statusCode, errMsg)
         }
 
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let first = choices.first,
-              let message = first["message"] as? [String: Any],
-              let rawContent = message["content"] as? String else {
+        guard let rawContent = extractNonStreamContent(from: data) else {
             throw AICommitError.invalidResponse
         }
-
         let cleaned = cleanGeneratedMessage(rawContent)
         guard !cleaned.isEmpty else {
             throw AICommitError.invalidResponse
         }
         return cleaned
+    }
+
+    nonisolated private static func extractNonStreamContent(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any],
+              let rawContent = message["content"] as? String else {
+            return nil
+        }
+        return rawContent
     }
 
     nonisolated private static func requestDiffReview(
@@ -275,7 +513,7 @@ final class AICommitService: ObservableObject {
         let payload: [String: Any] = [
             "model": model,
             "temperature": 0.15,
-            "max_tokens": 700,
+            "max_tokens": 1100,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": "请审查以下即将提交的 Git 改动：\n\n\(diffContext)"]
@@ -284,7 +522,7 @@ final class AICommitService: ObservableObject {
 
         var request = URLRequest(url: endpointURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 35
+        request.timeoutInterval = 45
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Vein-Git-Client", forHTTPHeaderField: "User-Agent")
         if !apiKey.isEmpty {
@@ -300,24 +538,47 @@ final class AICommitService: ObservableObject {
             throw AICommitError.httpError(http.statusCode, errMsg)
         }
 
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let first = choices.first,
-              let message = first["message"] as? [String: Any],
-              let rawContent = message["content"] as? String else {
+        guard let rawContent = extractNonStreamContent(from: data) else {
             throw AICommitError.invalidResponse
         }
 
-        let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripThinkingTags(rawContent).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw AICommitError.invalidResponse
         }
         return trimmed
     }
 
+    // MARK: - Output Cleaning & Reasoning Tag Stripping
+
+    nonisolated static func stripThinkingTags(_ raw: String) -> String {
+        var text = raw
+        while let start = text.range(of: "<think>") {
+            if let end = text.range(of: "</think>", range: start.upperBound..<text.endIndex) {
+                text.removeSubrange(start.lowerBound..<end.upperBound)
+            } else {
+                // 流式输出阶段 `<think>` 尚未闭合，先隐藏思考草稿
+                text.removeSubrange(start.lowerBound..<text.endIndex)
+                break
+            }
+        }
+        return text
+    }
+
+    nonisolated static func cleanStreamingPreview(_ raw: String) -> String {
+        let noThink = stripThinkingTags(raw)
+        var text = noThink.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```") {
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            if lines.count >= 2 {
+                text = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return text
+    }
+
     nonisolated static func cleanGeneratedMessage(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 去除模型可能误加的 Markdown 代码块围栏
+        var text = stripThinkingTags(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("```") {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
             if lines.count >= 2 {
@@ -328,7 +589,6 @@ final class AICommitService: ObservableObject {
                 text = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        // 去除首尾引号
         if (text.hasPrefix("\"") && text.hasSuffix("\"")) ||
            (text.hasPrefix("“") && text.hasSuffix("”")) {
             text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)

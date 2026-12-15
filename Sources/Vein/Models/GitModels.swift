@@ -117,6 +117,60 @@ enum HistorySearchScope: String, CaseIterable, Identifiable {
     }
 }
 
+enum AICommitDetailLevel: String, CaseIterable, Identifiable {
+    case detailed
+    case standard
+    case concise
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .detailed: return "详细"
+        case .standard: return "标准"
+        case .concise: return "精简"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .detailed: return "标题 + 完整分点变更清单（对标 Qoder / 通义灵码）"
+        case .standard: return "标题 + 3~5 条核心改动要点"
+        case .concise: return "仅输出单行 Conventional Commits 标题"
+        }
+    }
+}
+
+enum AICommitLanguage: String, CaseIterable, Identifiable {
+    case chinese
+    case english
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .chinese: return "中文"
+        case .english: return "English"
+        }
+    }
+}
+
+struct SubmoduleInfo: Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let commitHash: String
+    let statusChar: Character
+    let describe: String
+
+    var name: String {
+        (path as NSString).lastPathComponent
+    }
+}
+
+struct MergeBranchRequest: Identifiable, Equatable {
+    let id = UUID()
+    let sourceBranch: BranchInfo
+    let suggestedTarget: BranchInfo?
+}
+
 // MARK: - Repository Metadata
 
 struct RepositoryInfo: Identifiable, Hashable, Codable {
