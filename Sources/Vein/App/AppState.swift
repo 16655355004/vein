@@ -41,6 +41,7 @@ final class AppState: ObservableObject, Identifiable {
     // MARK: - Repository State
     @Published var status: RepoStatusSummary = RepoStatusSummary()
     @Published var branches: [BranchInfo] = []
+    @Published var worktrees: [WorktreeInfo] = []
     @Published var stashes: [StashEntry] = []
     @Published var tags: [TagInfo] = []
     @Published var submodules: [SubmoduleInfo] = []
@@ -80,6 +81,11 @@ final class AppState: ObservableObject, Identifiable {
     @Published var isBranchPopoverOpen: Bool = false
     @Published var isRepoPopoverOpen: Bool = false
     @Published var isNewBranchSheetOpen: Bool = false
+    @Published var isNewWorktreeSheetOpen: Bool = false
+    @Published var newWorktreeContext: WorktreeCreationContext? = nil
+    @Published var worktreePendingRemoval: WorktreeInfo? = nil
+    @Published var worktreePendingMove: WorktreeInfo? = nil
+    @Published var isWorktreeBusy: Bool = false
     @Published var mergeBranchRequest: MergeBranchRequest? = nil
     @Published var isMergingBranches: Bool = false
     @Published var isCloneSheetOpen: Bool = false
@@ -98,6 +104,46 @@ final class AppState: ObservableObject, Identifiable {
     @Published var filePendingDiscard: FileChange? = nil
     @Published var pendingHardResetCommit: CommitSummary? = nil
     @Published var pendingForcePush: Bool = false
+
+    // MARK: - Worktree Derived Properties
+
+    var currentWorktree: WorktreeInfo? {
+        worktrees.first(where: { $0.isCurrent })
+    }
+
+    var mainWorktree: WorktreeInfo? {
+        worktrees.first(where: { $0.isMain })
+    }
+
+    var linkedWorktrees: [WorktreeInfo] {
+        worktrees.filter { !$0.isMain }
+    }
+
+    var isLinkedWorktree: Bool {
+        guard let current = currentWorktree else { return false }
+        return !current.isMain
+    }
+
+    var displayRepoTitle: String {
+        guard let repo = currentRepo else { return "打开仓库" }
+        if isLinkedWorktree, let main = mainWorktree, main.directoryName != repo.name {
+            return "\(main.directoryName): \(repo.name)"
+        }
+        return repo.name
+    }
+
+    var prunableWorktreeCount: Int {
+        worktrees.filter { $0.isPrunable }.count
+    }
+
+    var commonGitDirPath: String? {
+        guard let repo = currentRepo else { return nil }
+        return GitRunner.resolveCommonGitDir(for: repo.url)?.path
+    }
+
+    func worktree(forLocalBranch branchName: String) -> WorktreeInfo? {
+        worktrees.first { !$0.isBare && $0.branchName == branchName }
+    }
     @Published var isSyncing: Bool = false
     @Published var activeOperation: ActiveGitOperation? = nil
     @Published var recentBranchFeedback: [String: BranchCompletionFeedback] = [:]
@@ -241,8 +287,9 @@ final class AppState: ObservableObject, Identifiable {
         isAmend = false
         stashPreview = nil
         submodules = []
+        worktrees = []
 
-        setupWatcher(for: root.path)
+        setupWatcher(for: root)
         refreshAll(includeCommits: true)
     }
 
@@ -271,9 +318,23 @@ final class AppState: ObservableObject, Identifiable {
         }
     }
 
-    private func setupWatcher(for path: String) {
+    private func setupWatcher(for root: URL) {
         fileWatcher?.stop()
-        let watcher = FileWatcher(path: path) { [weak self] in
+        var watchPaths = [root.path]
+        var gitDirs: [String] = []
+        if let gitDir = GitRunner.resolveGitDir(for: root) {
+            gitDirs.append(gitDir.path)
+            if !gitDir.path.hasPrefix(root.path + "/") {
+                watchPaths.append(gitDir.path)
+            }
+        }
+        if let commonGitDir = GitRunner.resolveCommonGitDir(for: root) {
+            gitDirs.append(commonGitDir.path)
+            if !commonGitDir.path.hasPrefix(root.path + "/") {
+                watchPaths.append(commonGitDir.path)
+            }
+        }
+        let watcher = FileWatcher(paths: watchPaths, gitDirs: gitDirs) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshAll(includeCommits: true, silent: true)
             }
@@ -297,15 +358,17 @@ final class AppState: ObservableObject, Identifiable {
             do {
                 async let statusTask = repo.loadStatus()
                 async let branchesTask = repo.loadBranches()
+                async let worktreesTask = repo.loadWorktrees()
                 async let stashesTask = repo.loadStashes()
                 async let tagsTask = repo.loadTags()
                 async let submodulesTask = repo.loadSubmodules()
 
-                let (newStatus, newBranches, newStashes, newTags, newSubmodules) = try await (statusTask, branchesTask, stashesTask, tagsTask, submodulesTask)
+                let (newStatus, newBranches, newWorktrees, newStashes, newTags, newSubmodules) = try await (statusTask, branchesTask, worktreesTask, stashesTask, tagsTask, submodulesTask)
                 try Task.checkCancellation()
 
                 self.status = newStatus
                 self.branches = newBranches
+                self.worktrees = newWorktrees
                 self.stashes = newStashes
                 self.tags = newTags
                 self.submodules = newSubmodules
@@ -1107,6 +1170,16 @@ final class AppState: ObservableObject, Identifiable {
     func checkoutBranch(_ branch: BranchInfo) {
         guard let repo = repository, !isBranchOperationRunning else { return }
         isBranchPopoverOpen = false
+
+        // 若该本地分支已在其他 Worktree 检出，直接切换到对应 Worktree 标签页，避免 Git 报错
+        if !branch.isRemote,
+           let otherWorktree = worktree(forLocalBranch: branch.name),
+           !otherWorktree.isCurrent {
+            openWorktree(otherWorktree, inNewTab: true)
+            workspace?.activeState.showToast("分支 \(branch.name) 已在 Worktree「\(otherWorktree.displayName)」检出，已为你切换")
+            return
+        }
+
         let op = beginOperation(
             kind: .checkout,
             title: "正在切换到分支 \(branch.name)…",
@@ -1117,12 +1190,193 @@ final class AppState: ObservableObject, Identifiable {
             do {
                 try await repo.checkout(branch: branch)
                 refreshAll(includeCommits: true, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath, excluding: id)
                 await finishOperation(op, isSuccess: true, feedbackBranches: [branch.name], feedbackLabel: "已切换")
                 showToast("已切换到分支 \(branch.name)")
             } catch {
                 await finishOperation(op, isSuccess: false, feedbackBranches: [branch.name], feedbackLabel: "切换失败")
                 showToast(error.localizedDescription, isError: true)
             }
+        }
+    }
+
+    // MARK: - Worktree Management
+
+    func openWorktree(_ worktree: WorktreeInfo, inNewTab: Bool = true) {
+        guard !worktree.isBare else {
+            showToast("裸仓库无法作为工作目录打开", isError: true)
+            return
+        }
+        guard FileManager.default.fileExists(atPath: worktree.path) else {
+            showToast("该 Worktree 目录已不存在，可先执行清理 (Prune)", isError: true)
+            return
+        }
+        openRepository(at: worktree.url, inNewTab: inNewTab)
+    }
+
+    func openNewWorktreeSheet(branch: BranchInfo? = nil, commit: CommitSummary? = nil) {
+        isBranchPopoverOpen = false
+        isRepoPopoverOpen = false
+        if let branch {
+            newWorktreeContext = WorktreeCreationContext(
+                initialMode: .existingBranch,
+                preselectedBranch: branch,
+                preselectedStartPoint: branch.name
+            )
+        } else if let commit {
+            newWorktreeContext = WorktreeCreationContext(
+                initialMode: .newBranch,
+                preselectedBranch: nil,
+                preselectedStartPoint: commit.hash
+            )
+        } else {
+            newWorktreeContext = WorktreeCreationContext(
+                initialMode: .newBranch,
+                preselectedBranch: nil,
+                preselectedStartPoint: status.branchName.isEmpty ? nil : status.branchName
+            )
+        }
+        isNewWorktreeSheetOpen = true
+    }
+
+    func createWorktree(destinationURL: URL, mode: WorktreeAddMode, openInNewTab: Bool) {
+        guard let repo = repository, !isWorktreeBusy else { return }
+        isWorktreeBusy = true
+        let commonDir = commonGitDirPath
+        Task {
+            defer { isWorktreeBusy = false }
+            do {
+                try await repo.addWorktree(at: destinationURL, mode: mode)
+                isNewWorktreeSheetOpen = false
+                newWorktreeContext = nil
+                refreshAll(includeCommits: true, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, excluding: id)
+                if openInNewTab {
+                    openRepository(at: destinationURL, inNewTab: true)
+                    workspace?.activeState.showToast("已创建并打开 Worktree「\(destinationURL.lastPathComponent)」")
+                } else {
+                    showToast("已创建 Worktree「\(destinationURL.lastPathComponent)」")
+                }
+            } catch {
+                showToast("创建 Worktree 失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func requestRemoveWorktree(_ worktree: WorktreeInfo) {
+        guard !worktree.isMain else {
+            showToast("主工作树不可移除", isError: true)
+            return
+        }
+        worktreePendingRemoval = worktree
+    }
+
+    func executeRemoveWorktree(_ worktree: WorktreeInfo, force: Bool) {
+        guard let repo = repository, !isWorktreeBusy else { return }
+        worktreePendingRemoval = nil
+        isWorktreeBusy = true
+        let commonDir = commonGitDirPath
+        let removedPath = worktree.path
+        let name = worktree.displayName
+        Task {
+            defer { isWorktreeBusy = false }
+            do {
+                try await repo.removeWorktree(path: removedPath, force: force)
+                workspace?.handleWorktreeRemoved(at: removedPath, commonGitDirPath: commonDir)
+                refreshAll(includeCommits: true, silent: true)
+                workspace?.activeState.showToast("已移除 Worktree「\(name)」")
+            } catch {
+                showToast("移除 Worktree 失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func toggleLockWorktree(_ worktree: WorktreeInfo) {
+        guard let repo = repository, !worktree.isMain else { return }
+        let commonDir = commonGitDirPath
+        Task {
+            do {
+                if worktree.isLocked {
+                    try await repo.unlockWorktree(path: worktree.path)
+                    showToast("已解锁 Worktree「\(worktree.displayName)」")
+                } else {
+                    try await repo.lockWorktree(path: worktree.path, reason: nil)
+                    showToast("已锁定 Worktree「\(worktree.displayName)」")
+                }
+                refreshAll(includeCommits: false, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, excluding: id)
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func requestMoveWorktree(_ worktree: WorktreeInfo) {
+        guard !worktree.isMain else {
+            showToast("主工作树不支持移动", isError: true)
+            return
+        }
+        worktreePendingMove = worktree
+    }
+
+    func executeMoveWorktree(_ worktree: WorktreeInfo, to destinationURL: URL) {
+        guard let repo = repository, !isWorktreeBusy else { return }
+        isWorktreeBusy = true
+        let oldPath = worktree.path
+        let newPath = destinationURL.standardizedFileURL.path
+        let commonDir = commonGitDirPath
+        Task {
+            defer { isWorktreeBusy = false }
+            do {
+                try await repo.moveWorktree(from: oldPath, to: newPath)
+                worktreePendingMove = nil
+                workspace?.handleWorktreeMoved(from: oldPath, to: newPath, commonGitDirPath: commonDir)
+                refreshAll(includeCommits: false, silent: true)
+                workspace?.activeState.showToast("已将 Worktree 移动至 \(destinationURL.lastPathComponent)")
+            } catch {
+                showToast("移动 Worktree 失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func pruneWorktrees() {
+        guard let repo = repository else { return }
+        let commonDir = commonGitDirPath
+        Task {
+            do {
+                try await repo.pruneWorktrees()
+                refreshAll(includeCommits: false, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, excluding: id)
+                showToast("已清理失效的 Worktree 记录")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func revealWorktreeInFinder(_ worktree: WorktreeInfo) {
+        guard FileManager.default.fileExists(atPath: worktree.path) else {
+            showToast("目录不存在：\(worktree.path)", isError: true)
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([worktree.url])
+    }
+
+    func openWorktreeInTerminal(_ worktree: WorktreeInfo) {
+        guard FileManager.default.fileExists(atPath: worktree.path) else {
+            showToast("目录不存在：\(worktree.path)", isError: true)
+            return
+        }
+        let escaped = worktree.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "cd " & quoted form of "\(escaped)"
+        end tell
+        """
+        if let appleScript = NSAppleScript(source: script) {
+            var err: NSDictionary?
+            appleScript.executeAndReturnError(&err)
         }
     }
 

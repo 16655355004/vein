@@ -165,6 +165,56 @@ struct SubmoduleInfo: Identifiable, Hashable {
     }
 }
 
+// MARK: - Git Worktrees
+
+struct WorktreeInfo: Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let headOID: String
+    let branchName: String?
+    let isBare: Bool
+    let isDetached: Bool
+    let isMain: Bool
+    let isCurrent: Bool
+    let isLocked: Bool
+    let lockReason: String?
+    let isPrunable: Bool
+    let prunableReason: String?
+
+    var url: URL { URL(fileURLWithPath: path) }
+    var directoryName: String { (path as NSString).lastPathComponent }
+    var shortHash: String { headOID.isEmpty ? "" : String(headOID.prefix(7)) }
+    var displayName: String { directoryName }
+}
+
+enum WorktreeAddMode: Equatable {
+    case newBranch(name: String, startPoint: String?)
+    case existingLocalBranch(name: String)
+    case existingRemoteBranch(remoteBranch: String, localName: String)
+    case detached(commitish: String)
+}
+
+struct WorktreeCreationContext: Equatable {
+    enum InitialMode: String, CaseIterable, Identifiable {
+        case newBranch
+        case existingBranch
+        case detached
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .newBranch: return "新建分支"
+            case .existingBranch: return "已有分支"
+            case .detached: return "分离 HEAD"
+            }
+        }
+    }
+
+    var initialMode: InitialMode = .newBranch
+    var preselectedBranch: BranchInfo? = nil
+    var preselectedStartPoint: String? = nil
+}
+
 struct MergeBranchRequest: Identifiable, Equatable {
     let id = UUID()
     let sourceBranch: BranchInfo

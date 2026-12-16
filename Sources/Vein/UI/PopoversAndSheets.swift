@@ -49,7 +49,95 @@ struct RepoSwitcherPopover: View {
             Rectangle().fill(VeinTheme.hairline).frame(height: 1)
 
             ScrollView {
-                VStack(spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if appState.worktrees.count > 1 {
+                        HStack {
+                            Text("当前仓库 Worktrees")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(VeinTheme.textMuted)
+                            Spacer()
+                            Button {
+                                appState.isRepoPopoverOpen = false
+                                appState.openNewWorktreeSheet()
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text("新建")
+                                        .font(.system(size: 10.2, weight: .medium))
+                                }
+                                .foregroundColor(VeinTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
+
+                        ForEach(appState.worktrees) { wt in
+                            let isOpenInTab = workspace.isPathOpenInTab(wt.path)
+                            Button {
+                                appState.isRepoPopoverOpen = false
+                                if !wt.isCurrent {
+                                    appState.openWorktree(wt, inNewTab: true)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(wt.isCurrent ? VeinTheme.accent : (isOpenInTab ? VeinTheme.addText : Color.clear))
+                                        .frame(width: 6, height: 6)
+
+                                    Image(systemName: wt.isMain ? "folder.fill" : "square.on.square")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(wt.isCurrent ? VeinTheme.accent : VeinTheme.textMuted)
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(wt.displayName)
+                                            .font(.system(size: 12, weight: wt.isCurrent ? .semibold : .medium))
+                                            .foregroundColor(wt.isPrunable ? VeinTheme.textMuted : VeinTheme.textPrimary)
+                                            .lineLimit(1)
+                                        Text(wt.branchName ?? (wt.isDetached ? "分离 HEAD (\(wt.shortHash))" : wt.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundColor(VeinTheme.textMuted)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    if wt.isMain {
+                                        Text("主工作树")
+                                            .font(.system(size: 9.2, weight: .medium))
+                                            .foregroundColor(VeinTheme.textMuted)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(VeinTheme.elevated)
+                                            .clipShape(Capsule())
+                                    } else if wt.isLocked {
+                                        Image(systemName: "lock.fill")
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(VeinTheme.modText)
+                                    } else if wt.isPrunable {
+                                        Text("失效")
+                                            .font(.system(size: 9.2, weight: .semibold))
+                                            .foregroundColor(VeinTheme.modText)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(wt.isCurrent ? VeinTheme.selectedRow : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Rectangle()
+                            .fill(VeinTheme.hairline)
+                            .frame(height: 1)
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 6)
+                    }
+
                     if workspace.recentRepos.isEmpty {
                         Text("暂无最近打开的仓库")
                             .font(.system(size: 12))
@@ -447,9 +535,15 @@ private struct BranchRowItem: View {
         appState.recentBranchFeedback[branch.name]
     }
 
+    private var otherWorktreeForBranch: WorktreeInfo? {
+        guard !branch.isRemote && !branch.isCurrent else { return nil }
+        return appState.worktree(forLocalBranch: branch.name)
+    }
+
     var body: some View {
         let activeOp = activeOperationForBranch
         let completionFeedback = activeOp == nil ? completionFeedbackForBranch : nil
+        let otherWT = otherWorktreeForBranch
 
         HStack(spacing: 8) {
             Group {
@@ -472,6 +566,13 @@ private struct BranchRowItem: View {
                 .foregroundColor((branch.isCurrent || activeOp != nil) ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+
+            if let otherWT {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 9.2))
+                    .foregroundColor(VeinTheme.accent.opacity(0.85))
+                    .help("已在 Worktree「\(otherWT.displayName)」检出")
+            }
 
             Spacer()
 
@@ -651,6 +752,17 @@ private struct BranchRowItem: View {
                 .disabled(appState.isBranchOperationRunning)
             }
             Divider()
+            if let otherWT {
+                Button("在 Worktree 中打开 (\(otherWT.displayName))") {
+                    appState.isBranchPopoverOpen = false
+                    appState.openWorktree(otherWT, inNewTab: true)
+                }
+            } else {
+                Button("在新建 Worktree 中检出…") {
+                    appState.isBranchPopoverOpen = false
+                    appState.openNewWorktreeSheet(branch: branch)
+                }
+            }
             Button("复制分支名") {
                 appState.copyToClipboard(branch.name, label: "已复制分支名")
             }

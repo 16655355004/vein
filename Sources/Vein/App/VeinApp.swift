@@ -127,6 +127,15 @@ struct VeinApp: App {
                     workspace.activeState.isNewBranchSheetOpen = true
                 }
                 .keyboardShortcut("b", modifiers: [.command])
+                Button("新建 Worktree…") {
+                    workspace.activeState.openNewWorktreeSheet()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .option])
+                .disabled(workspace.activeState.currentRepo == nil)
+                Button("清理失效 Worktree (Prune)") {
+                    workspace.activeState.pruneWorktrees()
+                }
+                .disabled(workspace.activeState.currentRepo == nil)
                 Button("更新所有落后分支（不切分支）") {
                     workspace.activeState.updateAllBehindBranches()
                 }

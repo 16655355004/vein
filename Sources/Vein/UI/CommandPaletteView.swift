@@ -177,6 +177,21 @@ struct CommandPaletteOverlay: View {
                 }
             ))
             items.append(PaletteAction(
+                id: "new-worktree", title: "新建 Worktree…", subtitle: "在独立目录并行检出分支或提交",
+                icon: "square.on.square", shortcut: "⌥⌘W",
+                perform: { appState.openNewWorktreeSheet() }
+            ))
+            if appState.prunableWorktreeCount > 0 || appState.worktrees.count > 1 {
+                items.append(PaletteAction(
+                    id: "prune-worktrees",
+                    title: "清理失效 Worktree (Prune)",
+                    subtitle: appState.prunableWorktreeCount > 0 ? "发现 \(appState.prunableWorktreeCount) 个失效 Worktree 记录" : "执行 git worktree prune 清理无效元数据",
+                    icon: "trash.slash",
+                    shortcut: nil,
+                    perform: { appState.pruneWorktrees() }
+                ))
+            }
+            items.append(PaletteAction(
                 id: "fetch", title: "获取远程更新", subtitle: "git fetch --all --prune",
                 icon: "arrow.clockwise", shortcut: "⌘R",
                 perform: { appState.fetch() }
@@ -281,6 +296,19 @@ struct CommandPaletteOverlay: View {
             perform: { appState.appearance = .light }
         ))
 
+        // Worktrees for instant opening/switching
+        for wt in appState.worktrees where !wt.isCurrent && !wt.isBare && !wt.isPrunable {
+            let branchDesc = wt.branchName ?? (wt.isDetached ? "分离 HEAD (\(wt.shortHash))" : "Worktree")
+            items.append(PaletteAction(
+                id: "worktree-\(wt.path)",
+                title: "打开 Worktree：\(wt.displayName)",
+                subtitle: "\(branchDesc) · \(wt.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))",
+                icon: "square.on.square",
+                shortcut: nil,
+                perform: { appState.openWorktree(wt, inNewTab: true) }
+            ))
+        }
+
         // Branches for instant checkout
         for branch in appState.branches where !branch.isCurrent {
             items.append(PaletteAction(
@@ -295,10 +323,10 @@ struct CommandPaletteOverlay: View {
 
         // Open repo tabs for instant switching
         for tab in workspace.tabs where tab.id != workspace.activeTabID && tab.currentRepo != nil {
-            if let repo = tab.currentRepo {
+            if tab.currentRepo != nil {
                 items.append(PaletteAction(
                     id: "open-tab-\(tab.id.uuidString)",
-                    title: "切换已打开标签页：\(repo.name)",
+                    title: "切换已打开标签页：\(tab.displayRepoTitle)",
                     subtitle: "当前分支 \(tab.status.branchName.isEmpty ? "HEAD" : tab.status.branchName) · \(tab.status.totalChanges) 处变更",
                     icon: "macwindow",
                     shortcut: nil,

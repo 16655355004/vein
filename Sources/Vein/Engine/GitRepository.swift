@@ -4,6 +4,7 @@ import Foundation
 actor GitRepository {
     let rootURL: URL
     let gitDirURL: URL?
+    let commonGitDirURL: URL?
     private let runner = GitRunner.shared
 
     // Simple bounded LRU-style cache for parsed diffs so rapid file switching is instantaneous
@@ -14,6 +15,7 @@ actor GitRepository {
     init(rootURL: URL) {
         self.rootURL = rootURL.standardizedFileURL
         self.gitDirURL = GitRunner.resolveGitDir(for: self.rootURL)
+        self.commonGitDirURL = GitRunner.resolveCommonGitDir(for: self.rootURL)
     }
 
     func invalidateDiffCache() {
@@ -1043,6 +1045,195 @@ actor GitRepository {
             invalidateDiffCache()
             throw error
         }
+    }
+
+    // MARK: - Worktrees
+
+    func loadWorktrees() async throws -> [WorktreeInfo] {
+        let res = try await runner.run(["worktree", "list", "--porcelain"], in: rootURL, allowFailure: true)
+        guard res.exitCode == 0 else { return [] }
+        return Self.parseWorktreesPorcelain(res.stdoutString, currentRootPath: GitRunner.canonicalPath(for: rootURL))
+    }
+
+    nonisolated static func parseWorktreesPorcelain(_ output: String, currentRootPath: String) -> [WorktreeInfo] {
+        let normalizedCurrent = GitRunner.canonicalPath(for: currentRootPath)
+        let lines = output.components(separatedBy: .newlines)
+
+        var worktrees: [WorktreeInfo] = []
+        var currentPath: String? = nil
+        var headOID = ""
+        var branchName: String? = nil
+        var isBare = false
+        var isDetached = false
+        var isLocked = false
+        var lockReason: String? = nil
+        var isPrunable = false
+        var prunableReason: String? = nil
+
+        func flushEntry() {
+            guard let path = currentPath, !path.isEmpty else { return }
+            let canonical = GitRunner.canonicalPath(for: path)
+            let isMain = worktrees.isEmpty
+            let isCurrent = canonical == normalizedCurrent
+            worktrees.append(WorktreeInfo(
+                path: path,
+                headOID: headOID,
+                branchName: branchName,
+                isBare: isBare,
+                isDetached: isDetached,
+                isMain: isMain,
+                isCurrent: isCurrent,
+                isLocked: isLocked,
+                lockReason: lockReason,
+                isPrunable: isPrunable,
+                prunableReason: prunableReason
+            ))
+            currentPath = nil
+            headOID = ""
+            branchName = nil
+            isBare = false
+            isDetached = false
+            isLocked = false
+            lockReason = nil
+            isPrunable = false
+            prunableReason = nil
+        }
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if line.isEmpty {
+                flushEntry()
+                continue
+            }
+            if line.hasPrefix("worktree ") {
+                flushEntry()
+                currentPath = String(line.dropFirst("worktree ".count))
+            } else if line.hasPrefix("HEAD ") {
+                headOID = String(line.dropFirst("HEAD ".count))
+            } else if line.hasPrefix("branch ") {
+                let ref = String(line.dropFirst("branch ".count))
+                if ref.hasPrefix("refs/heads/") {
+                    branchName = String(ref.dropFirst("refs/heads/".count))
+                } else {
+                    branchName = ref
+                }
+            } else if line == "bare" {
+                isBare = true
+            } else if line == "detached" {
+                isDetached = true
+            } else if line == "locked" {
+                isLocked = true
+            } else if line.hasPrefix("locked ") {
+                isLocked = true
+                let reason = String(line.dropFirst("locked ".count)).trimmingCharacters(in: .whitespaces)
+                lockReason = reason.isEmpty ? nil : reason
+            } else if line == "prunable" {
+                isPrunable = true
+            } else if line.hasPrefix("prunable ") {
+                isPrunable = true
+                let reason = String(line.dropFirst("prunable ".count)).trimmingCharacters(in: .whitespaces)
+                prunableReason = reason.isEmpty ? nil : reason
+            }
+        }
+        flushEntry()
+        return worktrees
+    }
+
+    func addWorktree(at destinationURL: URL, mode: WorktreeAddMode) async throws {
+        let cleanDest = destinationURL.standardizedFileURL
+        let parent = cleanDest.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        var args = ["worktree", "add"]
+        switch mode {
+        case .newBranch(let name, let startPoint):
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            args.append(contentsOf: ["-b", cleanName, cleanDest.path])
+            if let startPoint, !startPoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                args.append(startPoint.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        case .existingLocalBranch(let name):
+            args.append(contentsOf: [cleanDest.path, name])
+        case .existingRemoteBranch(let remoteBranch, let localName):
+            let cleanLocal = localName.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Check if local branch already exists
+            let existsRes = try? await runner.run(["show-ref", "--verify", "--quiet", "refs/heads/\(cleanLocal)"], in: rootURL, allowFailure: true)
+            if existsRes?.exitCode == 0 {
+                args.append(contentsOf: [cleanDest.path, cleanLocal])
+            } else {
+                args.append(contentsOf: ["--track", "-b", cleanLocal, cleanDest.path, remoteBranch])
+            }
+        case .detached(let commitish):
+            let cleanRef = commitish.trimmingCharacters(in: .whitespacesAndNewlines)
+            args.append(contentsOf: ["--detach", cleanDest.path])
+            if !cleanRef.isEmpty {
+                args.append(cleanRef)
+            }
+        }
+
+        _ = try await runner.run(args, in: rootURL)
+    }
+
+    func removeWorktree(path: String, force: Bool = false) async throws {
+        var args = ["worktree", "remove"]
+        if force {
+            args.append("--force")
+        }
+        args.append(path)
+        _ = try await runner.run(args, in: rootURL)
+    }
+
+    func lockWorktree(path: String, reason: String? = nil) async throws {
+        var args = ["worktree", "lock"]
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--reason", reason.trimmingCharacters(in: .whitespacesAndNewlines)])
+        }
+        args.append(path)
+        _ = try await runner.run(args, in: rootURL)
+    }
+
+    func unlockWorktree(path: String) async throws {
+        _ = try await runner.run(["worktree", "unlock", path], in: rootURL)
+    }
+
+    func moveWorktree(from oldPath: String, to newPath: String) async throws {
+        let newURL = URL(fileURLWithPath: newPath).standardizedFileURL
+        let parent = newURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        _ = try await runner.run(["worktree", "move", oldPath, newURL.path], in: rootURL)
+    }
+
+    func pruneWorktrees() async throws {
+        _ = try await runner.run(["worktree", "prune"], in: rootURL)
+    }
+
+    nonisolated static func suggestedWorktreeDirectoryName(from refName: String) -> String {
+        var cleaned = refName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("origin/") {
+            cleaned = String(cleaned.dropFirst("origin/".count))
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        var result = ""
+        var lastWasDash = false
+        for scalar in cleaned.unicodeScalars {
+            if allowed.contains(scalar) {
+                result.unicodeScalars.append(scalar)
+                lastWasDash = (scalar == "-")
+            } else if !lastWasDash {
+                result.append("-")
+                lastWasDash = true
+            }
+        }
+        return result.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+    }
+
+    nonisolated static func defaultWorktreeBaseDirectory(for mainWorktreeURL: URL) -> (url: URL, usesDotWorktrees: Bool) {
+        let dotWorktrees = mainWorktreeURL.appendingPathComponent(".worktrees")
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: dotWorktrees.path, isDirectory: &isDir), isDir.boolValue {
+            return (dotWorktrees, true)
+        }
+        return (mainWorktreeURL.deletingLastPathComponent(), false)
     }
 
     // MARK: - Submodules

@@ -202,8 +202,13 @@ final class WorkspaceManager: ObservableObject {
             return
         }
 
-        // 若该仓库已在某个标签页打开，直接切换过去不重复打开
-        if let existing = tabs.first(where: { $0.currentRepo?.path == root.path }) {
+        let targetCanonical = GitRunner.canonicalPath(for: root)
+
+        // 若该仓库 / Worktree 已在某个标签页打开，直接切换过去不重复打开
+        if let existing = tabs.first(where: { tab in
+            guard let path = tab.currentRepo?.path else { return false }
+            return GitRunner.canonicalPath(for: path) == targetCanonical
+        }) {
             activeTabID = existing.id
             recordRecentRepo(at: root)
             persistOpenTabs()
@@ -222,6 +227,56 @@ final class WorkspaceManager: ObservableObject {
 
         recordRecentRepo(at: root)
         persistOpenTabs()
+    }
+
+    func isPathOpenInTab(_ path: String) -> Bool {
+        let targetCanonical = GitRunner.canonicalPath(for: path)
+        return tabs.contains { tab in
+            guard let repoPath = tab.currentRepo?.path else { return false }
+            return GitRunner.canonicalPath(for: repoPath) == targetCanonical
+        }
+    }
+
+    func refreshSiblingWorktreeTabs(sharingCommonGitDir commonGitDirPath: String?, excluding tabID: UUID? = nil) {
+        guard let commonGitDirPath, !commonGitDirPath.isEmpty else { return }
+        let targetCommon = GitRunner.canonicalPath(for: commonGitDirPath)
+        for tab in tabs where tab.id != tabID {
+            if let tabCommon = tab.commonGitDirPath,
+               GitRunner.canonicalPath(for: tabCommon) == targetCommon {
+                tab.refreshAll(includeCommits: false, silent: true)
+            }
+        }
+    }
+
+    func handleWorktreeRemoved(at path: String, commonGitDirPath: String?) {
+        let targetCanonical = GitRunner.canonicalPath(for: path)
+        let matchingTabs = tabs.filter { tab in
+            guard let repoPath = tab.currentRepo?.path else { return false }
+            return GitRunner.canonicalPath(for: repoPath) == targetCanonical
+        }
+        for tab in matchingTabs {
+            closeTab(tab)
+        }
+        recentRepos.removeAll { GitRunner.canonicalPath(for: $0.path) == targetCanonical }
+        if let data = try? JSONEncoder().encode(recentRepos) {
+            UserDefaults.standard.set(data, forKey: Self.recentReposKey)
+        }
+        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath)
+    }
+
+    func handleWorktreeMoved(from oldPath: String, to newPath: String, commonGitDirPath: String?) {
+        let oldCanonical = GitRunner.canonicalPath(for: oldPath)
+        let newURL = URL(fileURLWithPath: newPath).standardizedFileURL
+        for tab in tabs {
+            if let repoPath = tab.currentRepo?.path,
+               GitRunner.canonicalPath(for: repoPath) == oldCanonical {
+                tab.loadRepositoryDirectly(at: newURL)
+            }
+        }
+        recentRepos.removeAll { GitRunner.canonicalPath(for: $0.path) == oldCanonical }
+        recordRecentRepo(at: newURL)
+        persistOpenTabs()
+        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath)
     }
 
     func openNewEmptyTab() {

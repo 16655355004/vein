@@ -191,6 +191,32 @@ final class GitRunner: @unchecked Sendable {
         }
     }
 
+    /// Resolves the shared common `.git` directory.
+    /// For the main worktree this equals `gitDir`; for linked worktrees it follows `<gitDir>/commondir`.
+    static func resolveCommonGitDir(for repoURL: URL) -> URL? {
+        guard let gitDir = resolveGitDir(for: repoURL) else { return nil }
+        let commonDirFile = gitDir.appendingPathComponent("commondir")
+        guard let raw = try? String(contentsOf: commonDirFile, encoding: .utf8) else {
+            return gitDir.standardizedFileURL
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return gitDir.standardizedFileURL }
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed).standardizedFileURL
+        } else {
+            return gitDir.appendingPathComponent(trimmed).standardizedFileURL
+        }
+    }
+
+    /// Returns a canonicalized filesystem path with symlinks resolved (handles macOS `/var` vs `/private/var`).
+    static func canonicalPath(for url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    static func canonicalPath(for path: String) -> String {
+        canonicalPath(for: URL(fileURLWithPath: path))
+    }
+
     /// Walks upward from `url` to find the enclosing Git repository root in < 0.2ms.
     static func findRepoRoot(from url: URL) -> URL? {
         var current = url.standardizedFileURL

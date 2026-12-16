@@ -425,4 +425,135 @@ final class VeinEngineTests: XCTestCase {
         XCTAssertTrue(finalMainTree.stdoutString.contains("remote-v2.txt"))
         XCTAssertTrue(finalMainTree.stdoutString.contains("feat-v2.txt"))
     }
+
+    func testWorktreePorcelainParsingAndDirectorySuggestions() {
+        let sample = """
+        worktree /tmp/yt-main
+        HEAD 1111111111111111111111111111111111111111
+        branch refs/heads/main
+
+        worktree /tmp/yt-main/.worktrees/fix-cross-company-b2b-b2t-channel-scope
+        HEAD 2222222222222222222222222222222222222222
+        branch refs/heads/fix/cross-company-b2b-b2t-channel-scope
+        locked active migration work
+
+        worktree /tmp/yt-main-detached
+        HEAD 3333333333333333333333333333333333333333
+        detached
+        prunable gitdir file points to non-existent location
+        """
+
+        let parsed = GitRepository.parseWorktreesPorcelain(
+            sample,
+            currentRootPath: "/tmp/yt-main/.worktrees/fix-cross-company-b2b-b2t-channel-scope"
+        )
+        XCTAssertEqual(parsed.count, 3)
+
+        XCTAssertTrue(parsed[0].isMain)
+        XCTAssertFalse(parsed[0].isCurrent)
+        XCTAssertEqual(parsed[0].branchName, "main")
+        XCTAssertEqual(parsed[0].directoryName, "yt-main")
+
+        XCTAssertFalse(parsed[1].isMain)
+        XCTAssertTrue(parsed[1].isCurrent)
+        XCTAssertEqual(parsed[1].branchName, "fix/cross-company-b2b-b2t-channel-scope")
+        XCTAssertEqual(parsed[1].directoryName, "fix-cross-company-b2b-b2t-channel-scope")
+        XCTAssertTrue(parsed[1].isLocked)
+        XCTAssertEqual(parsed[1].lockReason, "active migration work")
+
+        XCTAssertFalse(parsed[2].isMain)
+        XCTAssertTrue(parsed[2].isDetached)
+        XCTAssertNil(parsed[2].branchName)
+        XCTAssertTrue(parsed[2].isPrunable)
+        XCTAssertEqual(parsed[2].prunableReason, "gitdir file points to non-existent location")
+
+        XCTAssertEqual(
+            GitRepository.suggestedWorktreeDirectoryName(from: "fix/cross-company-b2b-b2t-channel-scope"),
+            "fix-cross-company-b2b-b2t-channel-scope"
+        )
+        XCTAssertEqual(
+            GitRepository.suggestedWorktreeDirectoryName(from: "origin/feature/worktree_ui"),
+            "feature-worktree_ui"
+        )
+    }
+
+    func testLiveGitWorktreeLifecycleEndToEnd() async throws {
+        let baseTmp = FileManager.default.temporaryDirectory.appendingPathComponent("vein-wt-\(UUID().uuidString)")
+        let mainRepoURL = baseTmp.appendingPathComponent("yt-main")
+        try FileManager.default.createDirectory(at: mainRepoURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseTmp) }
+
+        try await GitRepository.initRepository(at: mainRepoURL)
+        _ = try await GitRunner.shared.run(["config", "user.name", "Vein Tester"], in: mainRepoURL)
+        _ = try await GitRunner.shared.run(["config", "user.email", "wt@vein.app"], in: mainRepoURL)
+        _ = try await GitRunner.shared.run(["checkout", "-b", "main"], in: mainRepoURL)
+        try "hello\n".write(to: mainRepoURL.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+
+        let mainRepo = GitRepository(rootURL: mainRepoURL)
+        try await mainRepo.stageAll()
+        try await mainRepo.commit(message: "init main", amend: false)
+
+        // Default base dir without .worktrees/ should be sibling parent
+        let defaultBefore = GitRepository.defaultWorktreeBaseDirectory(for: mainRepoURL)
+        XCTAssertFalse(defaultBefore.usesDotWorktrees)
+        XCTAssertEqual(GitRunner.canonicalPath(for: defaultBefore.url), GitRunner.canonicalPath(for: baseTmp))
+
+        // Add linked worktree inside .worktrees/ on a new branch
+        let dotWorktrees = mainRepoURL.appendingPathComponent(".worktrees")
+        let linkedURL = dotWorktrees.appendingPathComponent("fix-scope")
+        try await mainRepo.addWorktree(at: linkedURL, mode: .newBranch(name: "fix/scope", startPoint: "main"))
+
+        // Now .worktrees/ exists so default base dir prefers .worktrees/
+        let defaultAfter = GitRepository.defaultWorktreeBaseDirectory(for: mainRepoURL)
+        XCTAssertTrue(defaultAfter.usesDotWorktrees)
+        XCTAssertEqual(GitRunner.canonicalPath(for: defaultAfter.url), GitRunner.canonicalPath(for: dotWorktrees))
+
+        // Common git dir should match between main repo and linked worktree
+        let mainCommon = try XCTUnwrap(GitRunner.resolveCommonGitDir(for: mainRepoURL))
+        let linkedCommon = try XCTUnwrap(GitRunner.resolveCommonGitDir(for: linkedURL))
+        XCTAssertEqual(GitRunner.canonicalPath(for: mainCommon), GitRunner.canonicalPath(for: linkedCommon))
+
+        // Load worktrees from linked worktree perspective
+        let linkedRepo = GitRepository(rootURL: linkedURL)
+        let list1 = try await linkedRepo.loadWorktrees()
+        XCTAssertEqual(list1.count, 2)
+        XCTAssertTrue(list1[0].isMain)
+        XCTAssertFalse(list1[0].isCurrent)
+        XCTAssertFalse(list1[1].isMain)
+        XCTAssertTrue(list1[1].isCurrent)
+        XCTAssertEqual(list1[1].branchName, "fix/scope")
+
+        // Lock & unlock worktree
+        try await mainRepo.lockWorktree(path: linkedURL.path, reason: "WIP")
+        let listLocked = try await mainRepo.loadWorktrees()
+        XCTAssertTrue(listLocked.first(where: { $0.branchName == "fix/scope" })?.isLocked == true)
+        try await mainRepo.unlockWorktree(path: linkedURL.path)
+        let listUnlocked = try await mainRepo.loadWorktrees()
+        XCTAssertTrue(listUnlocked.first(where: { $0.branchName == "fix/scope" })?.isLocked == false)
+
+        // Move worktree to sibling folder
+        let movedURL = baseTmp.appendingPathComponent("fix-scope-moved")
+        try await mainRepo.moveWorktree(from: linkedURL.path, to: movedURL.path)
+        let listMoved = try await mainRepo.loadWorktrees()
+        XCTAssertEqual(
+            listMoved.first(where: { $0.branchName == "fix/scope" }).map { GitRunner.canonicalPath(for: $0.path) },
+            GitRunner.canonicalPath(for: movedURL)
+        )
+
+        // Add detached worktree, delete its directory manually, then prune
+        let detachedURL = baseTmp.appendingPathComponent("detached-wt")
+        try await mainRepo.addWorktree(at: detachedURL, mode: .detached(commitish: "HEAD"))
+        try FileManager.default.removeItem(at: detachedURL)
+        let listPrunable = try await mainRepo.loadWorktrees()
+        XCTAssertTrue(listPrunable.contains(where: { $0.isDetached && $0.isPrunable }))
+        try await mainRepo.pruneWorktrees()
+        let listAfterPrune = try await mainRepo.loadWorktrees()
+        XCTAssertFalse(listAfterPrune.contains(where: { $0.isDetached }))
+
+        // Remove moved worktree cleanly
+        try await mainRepo.removeWorktree(path: movedURL.path, force: false)
+        let finalList = try await mainRepo.loadWorktrees()
+        XCTAssertEqual(finalList.count, 1)
+        XCTAssertTrue(finalList[0].isMain)
+    }
 }

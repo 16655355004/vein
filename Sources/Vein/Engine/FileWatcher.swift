@@ -8,10 +8,27 @@ final class FileWatcher {
     private let queue = DispatchQueue(label: "com.vein.fsevents", qos: .utility)
     private var debounceWorkItem: DispatchWorkItem?
     private let onChange: @Sendable () -> Void
-    private let rootPath: String
+    private let watchedPaths: [String]
+    private let gitDirPrefixes: [String]
 
-    init(path: String, onChange: @escaping @Sendable () -> Void) {
-        self.rootPath = path
+    convenience init(path: String, onChange: @escaping @Sendable () -> Void) {
+        self.init(paths: [path], gitDirs: [], onChange: onChange)
+    }
+
+    init(paths: [String], gitDirs: [String] = [], onChange: @escaping @Sendable () -> Void) {
+        var uniquePaths: [String] = []
+        for p in paths where !p.isEmpty {
+            let normalized = URL(fileURLWithPath: p).standardizedFileURL.path
+            if !uniquePaths.contains(normalized) {
+                uniquePaths.append(normalized)
+            }
+        }
+        self.watchedPaths = uniquePaths
+        self.gitDirPrefixes = gitDirs.compactMap { dir -> String? in
+            guard !dir.isEmpty else { return nil }
+            let normalized = URL(fileURLWithPath: dir).standardizedFileURL.path
+            return normalized.hasSuffix("/") ? normalized : normalized + "/"
+        }
         self.onChange = onChange
     }
 
@@ -21,8 +38,9 @@ final class FileWatcher {
 
     func start() {
         stop()
+        guard !watchedPaths.isEmpty else { return }
 
-        let pathsToWatch = [rootPath] as CFArray
+        let pathsToWatch = watchedPaths as CFArray
         var context = FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(self).toOpaque(),
@@ -90,19 +108,29 @@ final class FileWatcher {
             return false
         }
 
-        // Inside `.git`, only care about state-changing refs/HEAD/index, ignore noisy lock/object writes
+        // Inside `.git` or a linked worktree's gitdir/commondir, only care about state-changing files
         if let gitRange = path.range(of: "/.git/") {
             let sub = String(path[gitRange.upperBound...])
-            if sub.hasSuffix(".lock") { return false }
-            if sub == "HEAD" || sub == "index" || sub == "MERGE_HEAD" || sub == "REBASE_HEAD" ||
-               sub == "FETCH_HEAD" || sub == "COMMIT_EDITMSG" ||
-               sub.hasPrefix("refs/") {
-                return true
-            }
-            return false
+            return isRelevantGitSubpath(sub)
+        }
+
+        for prefix in gitDirPrefixes where path.hasPrefix(prefix) {
+            let sub = String(path.dropFirst(prefix.count))
+            return isRelevantGitSubpath(sub)
         }
 
         return true
+    }
+
+    private func isRelevantGitSubpath(_ sub: String) -> Bool {
+        if sub.hasSuffix(".lock") { return false }
+        if sub == "HEAD" || sub == "index" || sub == "MERGE_HEAD" || sub == "REBASE_HEAD" ||
+           sub == "CHERRY_PICK_HEAD" || sub == "REVERT_HEAD" ||
+           sub == "FETCH_HEAD" || sub == "COMMIT_EDITMSG" || sub == "packed-refs" ||
+           sub.hasPrefix("refs/") || sub.hasPrefix("worktrees/") {
+            return true
+        }
+        return false
     }
 
     private func scheduleTrigger() {

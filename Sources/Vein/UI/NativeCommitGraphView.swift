@@ -12,6 +12,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
     let onCopySubject: (CommitSummary) -> Void
     let onCheckout: (CommitSummary) -> Void
     let onCreateBranch: (CommitSummary) -> Void
+    let onCreateWorktree: (CommitSummary) -> Void
     let onCreateTag: (CommitSummary) -> Void
     let onCherryPick: (CommitSummary) -> Void
     let onRevert: (CommitSummary) -> Void
@@ -197,6 +198,10 @@ struct NativeCommitGraphView: NSViewRepresentable {
             branchItem.target = self
             menu.addItem(branchItem)
 
+            let worktreeItem = NSMenuItem(title: "从此提交新建 Worktree…", action: #selector(handleCreateWorktree), keyEquivalent: "")
+            worktreeItem.target = self
+            menu.addItem(worktreeItem)
+
             let tagItem = NSMenuItem(title: "从此提交新建标签…", action: #selector(handleCreateTag), keyEquivalent: "")
             tagItem.target = self
             menu.addItem(tagItem)
@@ -240,6 +245,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
         @objc private func handleCopySHA() { if let c = contextCommit { parent.onCopySHA(c) } }
         @objc private func handleCopySubject() { if let c = contextCommit { parent.onCopySubject(c) } }
         @objc private func handleCreateBranch() { if let c = contextCommit { parent.onCreateBranch(c) } }
+        @objc private func handleCreateWorktree() { if let c = contextCommit { parent.onCreateWorktree(c) } }
         @objc private func handleCreateTag() { if let c = contextCommit { parent.onCreateTag(c) } }
         @objc private func handleCheckout() { if let c = contextCommit { parent.onCheckout(c) } }
         @objc private func handleCherryPick() { if let c = contextCommit { parent.onCherryPick(c) } }

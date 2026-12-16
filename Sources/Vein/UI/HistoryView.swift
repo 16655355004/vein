@@ -132,6 +132,7 @@ struct HistoryView: View {
                             appState.newBranchStartPoint = commit.hash
                             appState.isNewBranchSheetOpen = true
                         },
+                        onCreateWorktree: { commit in appState.openNewWorktreeSheet(commit: commit) },
                         onCreateTag: { commit in appState.openNewTagSheet(for: commit) },
                         onCherryPick: { commit in appState.cherryPick(commit: commit) },
                         onRevert: { commit in appState.revert(commit: commit) },

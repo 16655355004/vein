@@ -118,6 +118,14 @@ private struct ActiveWorkspaceView: View {
             NewBranchSheet()
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $appState.isNewWorktreeSheetOpen) {
+            NewWorktreeSheet()
+                .environmentObject(appState)
+        }
+        .sheet(item: $appState.worktreePendingMove) { wt in
+            MoveWorktreeSheet(worktree: wt)
+                .environmentObject(appState)
+        }
         .sheet(item: $appState.mergeBranchRequest) { req in
             MergeIntoBranchSheet(request: req)
                 .environmentObject(appState)
@@ -211,6 +219,34 @@ private struct ActiveWorkspaceView: View {
                      : "将永久还原 \(file.path) 中未暂存的修改。")
             }
         }
+        .confirmationDialog(
+            "确认移除 Worktree「\(appState.worktreePendingRemoval?.displayName ?? "")」？",
+            isPresented: Binding(
+                get: { appState.worktreePendingRemoval != nil },
+                set: { if !$0 { appState.worktreePendingRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let wt = appState.worktreePendingRemoval {
+                if !wt.isLocked {
+                    Button("移除 Worktree", role: .destructive) {
+                        appState.executeRemoveWorktree(wt, force: false)
+                    }
+                }
+                Button(wt.isLocked ? "强制移除（忽略锁定与未提交改动）" : "强制移除 (--force)", role: .destructive) {
+                    appState.executeRemoveWorktree(wt, force: true)
+                }
+            }
+            Button("取消", role: .cancel) {
+                appState.worktreePendingRemoval = nil
+            }
+        } message: {
+            if let wt = appState.worktreePendingRemoval {
+                Text(wt.isLocked
+                     ? "该 Worktree 处于锁定状态（\(wt.path)），需强制移除或先解锁。分支引用本身不会被删除。"
+                     : "将删除工作目录 \(wt.path) 并解除 Worktree 关联，分支与提交历史会保留。")
+            }
+        }
     }
 
     @ViewBuilder
@@ -295,17 +331,18 @@ private struct RepoTabChip: View {
                 VeinSpinnerRing(color: op.kind.tintColor, size: 9.5, lineWidth: 1.5)
                     .frame(width: 11, height: 11)
             } else {
-                Image(systemName: tab.currentRepo == nil ? "plus.square.dashed" : "folder.fill")
+                Image(systemName: tab.currentRepo == nil ? "plus.square.dashed" : (tab.isLinkedWorktree ? "square.on.square" : "folder.fill"))
                     .font(.system(size: 9.5))
                     .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textMuted)
             }
 
-            Text(tab.currentRepo?.name ?? "新标签页")
+            Text(tab.currentRepo == nil ? "新标签页" : tab.displayRepoTitle)
                 .font(.system(size: 11.2, weight: isActive ? .semibold : .medium))
                 .foregroundColor(isActive ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                 .lineLimit(1)
+                .truncationMode(.middle)
 
-            if tab.currentRepo != nil && !tab.status.branchName.isEmpty {
+            if tab.currentRepo != nil && !tab.isLinkedWorktree && !tab.status.branchName.isEmpty {
                 Text(tab.status.branchName)
                     .font(.system(size: 9.8, design: .monospaced))
                     .foregroundColor(VeinTheme.textMuted)
@@ -355,6 +392,11 @@ private struct RepoTabChip: View {
                 workspace.openRepositoryDialog(inNewTab: true)
             }
             if tab.currentRepo != nil {
+                Button("新建 Worktree…") {
+                    workspace.selectTab(tab)
+                    tab.openNewWorktreeSheet()
+                }
+                Divider()
                 Button("在访达中显示") { tab.revealInFinder() }
                 Button("在终端中打开") { tab.openInTerminal() }
             }
@@ -399,13 +441,14 @@ private struct UnifiedHeaderBar: View {
                     appState.isRepoPopoverOpen.toggle()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "folder")
+                        Image(systemName: appState.isLinkedWorktree ? "square.on.square" : "folder")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(VeinTheme.textSecondary)
-                        Text(appState.currentRepo?.name ?? "打开仓库")
+                            .foregroundColor(appState.isLinkedWorktree ? VeinTheme.accent : VeinTheme.textSecondary)
+                        Text(appState.currentRepo != nil ? appState.displayRepoTitle : "打开仓库")
                             .font(.system(size: 12.2, weight: .semibold))
                             .foregroundColor(VeinTheme.textPrimary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundColor(VeinTheme.textMuted)
