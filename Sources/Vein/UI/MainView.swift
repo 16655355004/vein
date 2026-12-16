@@ -420,284 +420,305 @@ private struct UnifiedHeaderBar: View {
             // Subtle drag area for moving the borderless window
             WindowDragRegion()
 
-            HStack(spacing: 8) {
-                // Leave clean breathing room for macOS traffic lights
-                Spacer().frame(width: 72)
+            HStack(spacing: 10) {
+                // Left Region: Traffic lights + Sidebar toggle + Repo & Branch pills
+                // Bounded to the left half so long Worktree/Branch names truncate cleanly
+                // and NEVER overlap the centered 变更/历史 pill.
+                HStack(spacing: 8) {
+                    // Leave clean breathing room for macOS traffic lights
+                    Spacer().frame(width: 72)
 
-                // Collapsible Fork-style Sidebar Toggle
-                if appState.currentRepo != nil {
-                    HeaderIconButton(
-                        icon: "sidebar.left",
-                        helpText: workspace.showRepoSidebar ? "隐藏分支侧栏 (⌘\\)" : "显示分支侧栏 (⌘\\)"
-                    ) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            workspace.showRepoSidebar.toggle()
+                    // Collapsible Fork-style Sidebar Toggle
+                    if appState.currentRepo != nil {
+                        HeaderIconButton(
+                            icon: "sidebar.left",
+                            helpText: workspace.showRepoSidebar ? "隐藏分支侧栏 (⌘\\)" : "显示分支侧栏 (⌘\\)"
+                        ) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                workspace.showRepoSidebar.toggle()
+                            }
                         }
+                        .fixedSize()
                     }
-                }
 
-                // Repo Switcher Pill
-                Button {
-                    appState.isRepoPopoverOpen.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: appState.isLinkedWorktree ? "square.on.square" : "folder")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(appState.isLinkedWorktree ? VeinTheme.accent : VeinTheme.textSecondary)
-                        Text(appState.currentRepo != nil ? appState.displayRepoTitle : "打开仓库")
-                            .font(.system(size: 12.2, weight: .semibold))
-                            .foregroundColor(VeinTheme.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundColor(VeinTheme.textMuted)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(VeinTheme.elevated.opacity(0.85))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(VeinTheme.hairline, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $appState.isRepoPopoverOpen, arrowEdge: .bottom) {
-                    RepoSwitcherPopover()
-                        .environmentObject(appState)
-                        .environmentObject(workspace)
-                }
-
-                // Branch & Stash Pill
-                if appState.currentRepo != nil {
-                    let branchOp = appState.activeOperation.flatMap { op in
-                        op.involvedBranchNames.contains(appState.status.branchName) ? op : nil
-                    }
+                    // Repo Switcher Pill
                     Button {
-                        appState.isBranchPopoverOpen.toggle()
+                        appState.isRepoPopoverOpen.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            if let branchOp {
-                                VeinSpinnerRing(color: branchOp.kind.tintColor, size: 11, lineWidth: 1.6)
-                            } else {
-                                Image(systemName: "arrow.triangle.branch")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(VeinTheme.accent)
-                            }
-                            Text(appState.status.branchName.isEmpty ? "HEAD" : appState.status.branchName)
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            Image(systemName: appState.isLinkedWorktree ? "square.on.square" : "folder")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(appState.isLinkedWorktree ? VeinTheme.accent : VeinTheme.textSecondary)
+                                .fixedSize()
+                            Text(appState.currentRepo != nil ? appState.displayRepoTitle : "打开仓库")
+                                .font(.system(size: 12.2, weight: .semibold))
                                 .foregroundColor(VeinTheme.textPrimary)
                                 .lineLimit(1)
-
-                            if appState.status.ahead > 0 || appState.status.behind > 0 {
-                                HStack(spacing: 3) {
-                                    if appState.status.ahead > 0 {
-                                        Text("↑\(appState.status.ahead)")
-                                            .foregroundColor(VeinTheme.addText)
-                                    }
-                                    if appState.status.behind > 0 {
-                                        Text("↓\(appState.status.behind)")
-                                            .foregroundColor(VeinTheme.modText)
-                                    }
-                                }
-                                .font(.system(size: 10.2, weight: .semibold).monospacedDigit())
-                            }
-
-                            if let stateBadge = appState.status.repoState.badgeText {
-                                Text(stateBadge)
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundColor(VeinTheme.delText)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(VeinTheme.delText.opacity(0.15))
-                                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                            }
+                                .truncationMode(.middle)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundColor(VeinTheme.textMuted)
+                                .fixedSize()
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.10) : VeinTheme.elevated.opacity(0.85))
+                        .background(VeinTheme.elevated.opacity(0.85))
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.38) : VeinTheme.hairline, lineWidth: 1)
+                                .stroke(VeinTheme.hairline, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)
-                    .popover(isPresented: $appState.isBranchPopoverOpen, arrowEdge: .bottom) {
-                        BranchAndStashPopover()
+                    .help(appState.currentRepo != nil ? appState.displayRepoTitle : "打开仓库")
+                    .popover(isPresented: $appState.isRepoPopoverOpen, arrowEdge: .bottom) {
+                        RepoSwitcherPopover()
                             .environmentObject(appState)
+                            .environmentObject(workspace)
+                    }
+
+                    // Branch & Stash Pill
+                    if appState.currentRepo != nil {
+                        let branchDisplay = appState.status.branchName.isEmpty ? "HEAD" : appState.status.branchName
+                        let branchOp = appState.activeOperation.flatMap { op in
+                            op.involvedBranchNames.contains(appState.status.branchName) ? op : nil
+                        }
+                        Button {
+                            appState.isBranchPopoverOpen.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let branchOp {
+                                    VeinSpinnerRing(color: branchOp.kind.tintColor, size: 11, lineWidth: 1.6)
+                                        .fixedSize()
+                                } else {
+                                    Image(systemName: "arrow.triangle.branch")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(VeinTheme.accent)
+                                        .fixedSize()
+                                }
+                                Text(branchDisplay)
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .foregroundColor(VeinTheme.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                if appState.status.ahead > 0 || appState.status.behind > 0 {
+                                    HStack(spacing: 3) {
+                                        if appState.status.ahead > 0 {
+                                            Text("↑\(appState.status.ahead)")
+                                                .foregroundColor(VeinTheme.addText)
+                                        }
+                                        if appState.status.behind > 0 {
+                                            Text("↓\(appState.status.behind)")
+                                                .foregroundColor(VeinTheme.modText)
+                                        }
+                                    }
+                                    .font(.system(size: 10.2, weight: .semibold).monospacedDigit())
+                                    .fixedSize()
+                                }
+
+                                if let stateBadge = appState.status.repoState.badgeText {
+                                    Text(stateBadge)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(VeinTheme.delText)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(VeinTheme.delText.opacity(0.15))
+                                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                                        .fixedSize()
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.10) : VeinTheme.elevated.opacity(0.85))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(branchOp != nil ? branchOp!.kind.tintColor.opacity(0.38) : VeinTheme.hairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("当前分支：\(branchDisplay)")
+                        .popover(isPresented: $appState.isBranchPopoverOpen, arrowEdge: .bottom) {
+                            BranchAndStashPopover()
+                                .environmentObject(appState)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer()
-
-                // 仅在有新版本/下载/校验/待重启时出现的极简更新胶囊，平时完全隐藏保持零噪音
-                UpdateStatusPill()
-
-                // Right Minimal Action Icons
+                // Perfectly Centered Minimalist Tab Pill (never overlapped)
                 if appState.currentRepo != nil {
-                    let activeKind = appState.activeOperation?.kind
-                    let isPullingNow = activeKind == .pull || activeKind == .fastForward || activeKind == .batchUpdate
-                    let isPushingNow = activeKind == .push || activeKind == .forcePush
-                    let isFetchingNow = activeKind == .fetch || (appState.isSyncing && !isPullingNow && !isPushingNow)
+                    HStack(spacing: 2) {
+                        ForEach(AppTab.allCases) { tab in
+                            let active = appState.activeTab == tab
+                            Button {
+                                appState.activeTab = tab
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(tab.title)
+                                        .font(.system(size: 11.8, weight: active ? .semibold : .medium))
+                                        .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
 
-                    HStack(spacing: 4) {
-                        HeaderIconButton(
-                            icon: "arrow.down",
-                            badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
-                            activeKind: isPullingNow ? (activeKind ?? .pull) : nil,
-                            helpText: "拉取（\(appState.pullStrategy.shortLabel)，⇧⌘P，右键可切换拉取策略）"
-                        ) {
-                            appState.pull()
-                        }
-                        .contextMenu {
-                            ForEach(PullStrategy.allCases) { strategy in
-                                Button {
-                                    appState.pullStrategy = strategy
-                                    appState.pull(strategy: strategy)
-                                } label: {
-                                    if appState.pullStrategy == strategy {
-                                        Label("以 \(strategy.label) 拉取", systemImage: "checkmark")
-                                    } else {
-                                        Text("以 \(strategy.label) 拉取")
+                                    if tab == .changes && appState.status.totalChanges > 0 {
+                                        Text("\(appState.status.totalChanges)")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(active ? VeinTheme.accent : VeinTheme.textMuted)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(active ? VeinTheme.accent.opacity(0.16) : VeinTheme.hover)
+                                            .clipShape(Capsule())
                                     }
                                 }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4.5)
+                                .background(active ? VeinTheme.elevated : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                             }
-                            Divider()
-                            Button("快进更新所有落后分支（不切分支）") {
-                                appState.updateAllBehindBranches()
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2.5)
+                    .background(VeinTheme.sidebar)
+                    .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .stroke(VeinTheme.hairline, lineWidth: 1)
+                    )
+                    .fixedSize()
+                }
+
+                // Right Region: Update Pill + Action Icons
+                HStack(spacing: 8) {
+                    // 仅在有新版本/下载/校验/待重启时出现的极简更新胶囊，平时完全隐藏保持零噪音
+                    UpdateStatusPill()
+
+                    // Right Minimal Action Icons
+                    if appState.currentRepo != nil {
+                        let activeKind = appState.activeOperation?.kind
+                        let isPullingNow = activeKind == .pull || activeKind == .fastForward || activeKind == .batchUpdate
+                        let isPushingNow = activeKind == .push || activeKind == .forcePush
+                        let isFetchingNow = activeKind == .fetch || (appState.isSyncing && !isPullingNow && !isPushingNow)
+
+                        HStack(spacing: 4) {
+                            HeaderIconButton(
+                                icon: "arrow.down",
+                                badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
+                                activeKind: isPullingNow ? (activeKind ?? .pull) : nil,
+                                helpText: "拉取（\(appState.pullStrategy.shortLabel)，⇧⌘P，右键可切换拉取策略）"
+                            ) {
+                                appState.pull()
                             }
-                        }
-
-                        HeaderIconButton(
-                            icon: "arrow.up",
-                            badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
-                            activeKind: isPushingNow ? (activeKind ?? .push) : nil,
-                            helpText: "推送 (⌘P，右键可安全强推)"
-                        ) {
-                            appState.push()
-                        }
-                        .contextMenu {
-                            Button("普通推送 (git push)") {
-                                appState.push(forceWithLease: false)
-                            }
-                            Divider()
-                            Button("安全强推 (--force-with-lease)…", role: .destructive) {
-                                appState.pendingForcePush = true
-                            }
-                        }
-
-                        HeaderIconButton(
-                            icon: "arrow.clockwise",
-                            isSpinning: isFetchingNow,
-                            activeKind: isFetchingNow ? .fetch : nil,
-                            helpText: "获取远程更新 (⌘R)"
-                        ) {
-                            appState.fetch()
-                        }
-
-                        Rectangle()
-                            .fill(VeinTheme.hairline)
-                            .frame(width: 1, height: 15)
-                            .padding(.horizontal, 3)
-
-                        Button {
-                            isDisplayPopoverOpen.toggle()
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text("Aa")
-                                    .font(.system(size: 11, weight: .semibold))
-                                if workspace.fontScalePercent != 100 {
-                                    Text("\(workspace.fontScalePercent)%")
-                                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                                        .foregroundColor(VeinTheme.accent)
+                            .contextMenu {
+                                ForEach(PullStrategy.allCases) { strategy in
+                                    Button {
+                                        appState.pullStrategy = strategy
+                                        appState.pull(strategy: strategy)
+                                    } label: {
+                                        if appState.pullStrategy == strategy {
+                                            Label("以 \(strategy.label) 拉取", systemImage: "checkmark")
+                                        } else {
+                                            Text("以 \(strategy.label) 拉取")
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button("快进更新所有落后分支（不切分支）") {
+                                    appState.updateAllBehindBranches()
                                 }
                             }
-                            .foregroundColor(workspace.fontScalePercent != 100 ? VeinTheme.textPrimary : VeinTheme.textSecondary)
-                            .padding(.horizontal, 7)
-                            .frame(height: 24)
-                            .background(VeinTheme.elevated.opacity(0.85))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(workspace.fontScalePercent != 100 ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help("调节字体大小与外观（⌘+ / ⌘- / ⌘0）")
-                        .popover(isPresented: $isDisplayPopoverOpen, arrowEdge: .bottom) {
-                            DisplaySettingsPopover()
-                                .environmentObject(workspace)
-                        }
 
-                        Button {
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                appState.isCommandPaletteOpen.toggle()
+                            HeaderIconButton(
+                                icon: "arrow.up",
+                                badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
+                                activeKind: isPushingNow ? (activeKind ?? .push) : nil,
+                                helpText: "推送 (⌘P，右键可安全强推)"
+                            ) {
+                                appState.push()
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "command")
-                                    .font(.system(size: 10, weight: .medium))
-                                Text("K")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                            .contextMenu {
+                                Button("普通推送 (git push)") {
+                                    appState.push(forceWithLease: false)
+                                }
+                                Divider()
+                                Button("安全强推 (--force-with-lease)…", role: .destructive) {
+                                    appState.pendingForcePush = true
+                                }
                             }
-                            .foregroundColor(VeinTheme.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4.5)
-                            .background(VeinTheme.elevated.opacity(0.85))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(VeinTheme.hairline, lineWidth: 1)
-                            )
+
+                            HeaderIconButton(
+                                icon: "arrow.clockwise",
+                                isSpinning: isFetchingNow,
+                                activeKind: isFetchingNow ? .fetch : nil,
+                                helpText: "获取远程更新 (⌘R)"
+                            ) {
+                                appState.fetch()
+                            }
+
+                            Rectangle()
+                                .fill(VeinTheme.hairline)
+                                .frame(width: 1, height: 15)
+                                .padding(.horizontal, 3)
+
+                            Button {
+                                isDisplayPopoverOpen.toggle()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("Aa")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    if workspace.fontScalePercent != 100 {
+                                        Text("\(workspace.fontScalePercent)%")
+                                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(VeinTheme.accent)
+                                    }
+                                }
+                                .foregroundColor(workspace.fontScalePercent != 100 ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                                .padding(.horizontal, 7)
+                                .frame(height: 24)
+                                .background(VeinTheme.elevated.opacity(0.85))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(workspace.fontScalePercent != 100 ? VeinTheme.accent.opacity(0.35) : VeinTheme.hairline, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("调节字体大小与外观（⌘+ / ⌘- / ⌘0）")
+                            .popover(isPresented: $isDisplayPopoverOpen, arrowEdge: .bottom) {
+                                DisplaySettingsPopover()
+                                    .environmentObject(workspace)
+                            }
+
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    appState.isCommandPaletteOpen.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "command")
+                                        .font(.system(size: 10, weight: .medium))
+                                    Text("K")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundColor(VeinTheme.textSecondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4.5)
+                                .background(VeinTheme.elevated.opacity(0.85))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(VeinTheme.hairline, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("命令面板 (⌘K)")
                         }
-                        .buttonStyle(.plain)
-                        .help("命令面板 (⌘K)")
+                        .fixedSize()
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.trailing, 14)
-
-            // Perfectly Centered Minimalist Tab Pill
-            if appState.currentRepo != nil {
-                HStack(spacing: 2) {
-                    ForEach(AppTab.allCases) { tab in
-                        let active = appState.activeTab == tab
-                        Button {
-                            appState.activeTab = tab
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(tab.title)
-                                    .font(.system(size: 11.8, weight: active ? .semibold : .medium))
-                                    .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
-
-                                if tab == .changes && appState.status.totalChanges > 0 {
-                                    Text("\(appState.status.totalChanges)")
-                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                        .foregroundColor(active ? VeinTheme.accent : VeinTheme.textMuted)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(active ? VeinTheme.accent.opacity(0.16) : VeinTheme.hover)
-                                        .clipShape(Capsule())
-                                }
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 4.5)
-                            .background(active ? VeinTheme.elevated : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2.5)
-                .background(VeinTheme.sidebar)
-                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .stroke(VeinTheme.hairline, lineWidth: 1)
-                )
-            }
         }
         .frame(height: 44)
         .background(VeinTheme.canvas)
