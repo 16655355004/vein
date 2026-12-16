@@ -62,6 +62,40 @@ struct RepoSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 顶部一级视图导航（Fork 风格：本地变更 / 提交历史），解放顶部标题栏空间
+            VStack(spacing: 2) {
+                SidebarPrimaryNavRow(
+                    icon: "doc.badge.plus",
+                    title: "本地变更",
+                    badgeCount: appState.status.totalChanges,
+                    isActive: appState.activeTab == .changes,
+                    hasSubtleActivity: false,
+                    helpText: "查看工作区改动与暂存 (⌘1)"
+                ) {
+                    appState.activeTab = .changes
+                }
+
+                SidebarPrimaryNavRow(
+                    icon: "clock",
+                    title: "提交历史",
+                    badgeCount: 0,
+                    isActive: appState.activeTab == .history && appState.selectedSidebarRefID == nil,
+                    hasSubtleActivity: appState.activeTab == .history && appState.selectedSidebarRefID != nil,
+                    helpText: "查看全部提交历史与分支图谱 (⌘2)"
+                ) {
+                    appState.selectedSidebarRefID = nil
+                    if appState.historyRefFilter != nil {
+                        appState.clearHistoryRefFilter()
+                    }
+                    appState.activeTab = .history
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .background(VeinTheme.sidebar)
+
+            Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
             // 顶部快速筛选框
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -402,6 +436,65 @@ struct RepoSidebarView: View {
             .foregroundColor(VeinTheme.textMuted)
             .padding(.horizontal, 24)
             .padding(.vertical, 4)
+    }
+}
+
+private struct SidebarPrimaryNavRow: View {
+    @Environment(\.veinFontScale) private var fontScale
+    let icon: String
+    let title: String
+    let badgeCount: Int
+    let isActive: Bool
+    let hasSubtleActivity: Bool
+    let helpText: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 11 * fontScale, weight: isActive ? .semibold : .medium))
+                    .foregroundColor(isActive || hasSubtleActivity ? VeinTheme.accent : VeinTheme.textSecondary)
+                    .frame(width: 15)
+
+                Text(title)
+                    .font(.system(size: 11.8 * fontScale, weight: isActive ? .semibold : .medium))
+                    .foregroundColor(isActive ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10 * fontScale, weight: .semibold).monospacedDigit())
+                        .foregroundColor(isActive ? VeinTheme.accent : VeinTheme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(isActive ? VeinTheme.accent.opacity(0.18) : VeinTheme.elevated)
+                        .clipShape(Capsule())
+                } else if hasSubtleActivity {
+                    Circle()
+                        .fill(VeinTheme.accent.opacity(0.7))
+                        .frame(width: 5, height: 5)
+                        .padding(.trailing, 3)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: ceil(27 * fontScale))
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? VeinTheme.selectedRow : (isHovered ? VeinTheme.hover : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(isActive ? VeinTheme.accent.opacity(0.28) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(helpText)
     }
 }
 

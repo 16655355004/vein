@@ -415,6 +415,10 @@ private struct UnifiedHeaderBar: View {
     @EnvironmentObject var appState: AppState
     @State private var isDisplayPopoverOpen = false
 
+    private var showHeaderTabPill: Bool {
+        appState.currentRepo != nil && !workspace.showRepoSidebar
+    }
+
     var body: some View {
         ZStack {
             // Subtle drag area for moving the borderless window
@@ -422,8 +426,8 @@ private struct UnifiedHeaderBar: View {
 
             HStack(spacing: 10) {
                 // Left Region: Traffic lights + Sidebar toggle + Repo & Branch pills
-                // Bounded to the left half so long Worktree/Branch names truncate cleanly
-                // and NEVER overlap the centered 变更/历史 pill.
+                // With 变更/历史 moved into the left sidebar by default, the header has wide
+                // breathing room for long Worktree and branch names.
                 HStack(spacing: 8) {
                     // Leave clean breathing room for macOS traffic lights
                     Spacer().frame(width: 72)
@@ -547,8 +551,8 @@ private struct UnifiedHeaderBar: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Perfectly Centered Minimalist Tab Pill (never overlapped)
-                if appState.currentRepo != nil {
+                // Fallback Centered Tab Pill (only shown when the left sidebar is hidden via ⌘\)
+                if showHeaderTabPill {
                     HStack(spacing: 2) {
                         ForEach(AppTab.allCases) { tab in
                             let active = appState.activeTab == tab
@@ -586,6 +590,7 @@ private struct UnifiedHeaderBar: View {
                             .stroke(VeinTheme.hairline, lineWidth: 1)
                     )
                     .fixedSize()
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
                 // Right Region: Update Pill + Action Icons
@@ -716,7 +721,7 @@ private struct UnifiedHeaderBar: View {
                         .fixedSize()
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(maxWidth: showHeaderTabPill ? .infinity : nil, alignment: .trailing)
             }
             .padding(.trailing, 14)
         }

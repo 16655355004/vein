@@ -353,12 +353,29 @@ struct CommandPaletteOverlay: View {
     private var filteredActions: [PaletteAction] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return allActions }
-        return allActions.filter {
-            $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
+
+        var prefixTitleMatches: [PaletteAction] = []
+        var titleMatches: [PaletteAction] = []
+        var subtitleMatches: [PaletteAction] = []
+
+        for action in allActions {
+            let lowerTitle = action.title.lowercased()
+            if lowerTitle.hasPrefix(q) {
+                prefixTitleMatches.append(action)
+            } else if lowerTitle.contains(q) {
+                titleMatches.append(action)
+            } else if action.subtitle.lowercased().contains(q) {
+                subtitleMatches.append(action)
+            }
         }
+        return prefixTitleMatches + titleMatches + subtitleMatches
     }
 
     var body: some View {
+        let actions = filteredActions
+        let clampedIndex = actions.isEmpty ? 0 : min(max(selectedIndex, 0), actions.count - 1)
+        let activeID = actions.indices.contains(clampedIndex) ? actions[clampedIndex].id : nil
+
         ZStack(alignment: .top) {
             Color.black.opacity(0.38)
                 .ignoresSafeArea()
@@ -398,62 +415,78 @@ struct CommandPaletteOverlay: View {
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(Array(filteredActions.enumerated()), id: \.element.id) { idx, item in
-                                let isSelected = idx == selectedIndex
-                                Button {
-                                    execute(item)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: item.icon)
-                                            .font(.system(size: 12.5))
-                                            .foregroundColor(isSelected ? VeinTheme.accent : VeinTheme.textSecondary)
-                                            .frame(width: 20)
+                        if actions.isEmpty {
+                            VStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 18, weight: .light))
+                                    .foregroundColor(VeinTheme.textMuted)
+                                Text("未找到匹配的命令、分支或仓库")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(VeinTheme.textMuted)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
+                        } else {
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(actions.enumerated()), id: \.element.id) { idx, item in
+                                    let isSelected = item.id == activeID
+                                    Button {
+                                        execute(item)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: item.icon)
+                                                .font(.system(size: 12.5))
+                                                .foregroundColor(isSelected ? VeinTheme.accent : VeinTheme.textSecondary)
+                                                .frame(width: 20)
 
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(item.title)
-                                                .font(.system(size: 12.6, weight: .medium))
-                                                .foregroundColor(VeinTheme.textPrimary)
-                                            Text(item.subtitle)
-                                                .font(.system(size: 10.6))
-                                                .foregroundColor(VeinTheme.textMuted)
-                                                .lineLimit(1)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(item.title)
+                                                    .font(.system(size: 12.6, weight: .medium))
+                                                    .foregroundColor(VeinTheme.textPrimary)
+                                                Text(item.subtitle)
+                                                    .font(.system(size: 10.6))
+                                                    .foregroundColor(VeinTheme.textMuted)
+                                                    .lineLimit(1)
+                                            }
+
+                                            Spacer()
+
+                                            if let shortcut = item.shortcut {
+                                                Text(shortcut)
+                                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                    .foregroundColor(VeinTheme.textMuted)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(VeinTheme.canvas)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 4.5))
+                                            }
                                         }
-
-                                        Spacer()
-
-                                        if let shortcut = item.shortcut {
-                                            Text(shortcut)
-                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                                .foregroundColor(VeinTheme.textMuted)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(VeinTheme.canvas)
-                                                .clipShape(RoundedRectangle(cornerRadius: 4.5))
-                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7.5)
+                                        .background(isSelected ? VeinTheme.selectedRow : Color.clear)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7.5)
-                                    .background(isSelected ? VeinTheme.selectedRow : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .id(idx)
-                                .onHover { hovering in
-                                    // Mouse hover highlights row without fighting ScrollView position
-                                    if hovering && selectedIndex != idx {
-                                        selectedIndex = idx
+                                    .buttonStyle(.plain)
+                                    .id(item.id)
+                                    .onHover { hovering in
+                                        // Mouse hover highlights row without fighting ScrollView position
+                                        if hovering && selectedIndex != idx {
+                                            selectedIndex = idx
+                                        }
                                     }
                                 }
                             }
+                            .padding(6)
                         }
-                        .padding(6)
                     }
                     .frame(maxHeight: 330)
                     .onChange(of: scrollRequestID) { _, _ in
                         // Only programmatically scroll when navigating via keyboard or search reset
-                        proxy.scrollTo(selectedIndex)
+                        let currentActions = filteredActions
+                        guard !currentActions.isEmpty else { return }
+                        let idx = min(max(selectedIndex, 0), currentActions.count - 1)
+                        proxy.scrollTo(currentActions[idx].id)
                     }
                 }
             }
@@ -467,15 +500,17 @@ struct CommandPaletteOverlay: View {
             .shadow(color: Color.black.opacity(0.45), radius: 32, y: 14)
             .padding(.top, 84)
             .onKeyPress(.downArrow) {
-                if !filteredActions.isEmpty {
-                    selectedIndex = (selectedIndex + 1) % filteredActions.count
+                let currentActions = filteredActions
+                if !currentActions.isEmpty {
+                    selectedIndex = (clampedIndex + 1) % currentActions.count
                     scrollRequestID += 1
                 }
                 return .handled
             }
             .onKeyPress(.upArrow) {
-                if !filteredActions.isEmpty {
-                    selectedIndex = (selectedIndex - 1 + filteredActions.count) % filteredActions.count
+                let currentActions = filteredActions
+                if !currentActions.isEmpty {
+                    selectedIndex = (clampedIndex - 1 + currentActions.count) % currentActions.count
                     scrollRequestID += 1
                 }
                 return .handled
@@ -486,6 +521,7 @@ struct CommandPaletteOverlay: View {
             }
         }
         .onAppear {
+            selectedIndex = 0
             isSearchFocused = true
         }
     }
