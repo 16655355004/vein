@@ -1168,37 +1168,64 @@ struct StashPreviewSheet: View {
                 } else if preview.files.isEmpty {
                     DiffPlaceholderView(icon: "tray", title: "此贮藏没有文件改动", subtitle: preview.stash.ref)
                 } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(preview.files) { file in
                                 let active = preview.selectedFile?.id == file.id
                                 Button {
                                     appState.selectStashPreviewFile(file)
                                 } label: {
-                                    HStack(spacing: 5) {
+                                    HStack(spacing: 7) {
                                         Text(file.kind.label)
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .font(.system(size: 9.2, weight: .bold, design: .monospaced))
                                             .foregroundColor(VeinTheme.statusColor(for: file.kind))
+                                            .frame(width: 16, height: 16)
+                                            .background(VeinTheme.statusColor(for: file.kind).opacity(0.14))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                         Text(file.fileName)
-                                            .font(.system(size: 11.4, weight: active ? .semibold : .regular))
+                                            .font(.system(size: 11.4, weight: active ? .semibold : .medium))
                                             .foregroundColor(active ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                                            .lineLimit(1)
+                                        if !file.directoryPath.isEmpty {
+                                            Text(file.directoryPath)
+                                                .font(.system(size: 10.4, design: .monospaced))
+                                                .foregroundColor(VeinTheme.textMuted)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                        Spacer(minLength: 8)
+                                        if !file.isBinary && (file.additions > 0 || file.deletions > 0) {
+                                            HStack(spacing: 4) {
+                                                if file.additions > 0 {
+                                                    Text("+\(file.additions)").foregroundColor(VeinTheme.addText)
+                                                }
+                                                if file.deletions > 0 {
+                                                    Text("-\(file.deletions)").foregroundColor(VeinTheme.delText)
+                                                }
+                                            }
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        }
                                     }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(active ? VeinTheme.selectedRow : VeinTheme.elevated)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 25)
+                                    .background(active ? VeinTheme.selectedRow : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .stroke(active ? VeinTheme.accent.opacity(0.45) : VeinTheme.hairline, lineWidth: 1)
+                                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                            .stroke(active ? VeinTheme.accent.opacity(0.38) : Color.clear, lineWidth: 1)
                                     )
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .help(file.path)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                     }
-                    .background(VeinTheme.sidebar.opacity(0.55))
+                    .scrollIndicators(.visible)
+                    .frame(height: min(max(CGFloat(preview.files.count) * 26 + 12, 38), 144))
+                    .background(VeinTheme.sidebar.opacity(0.5))
 
                     Rectangle().fill(VeinTheme.hairline).frame(height: 1)
 
