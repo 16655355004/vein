@@ -1362,6 +1362,18 @@ final class AppState: ObservableObject, Identifiable {
         }
     }
 
+    /// 快捷并入指定目标分支（支持直接并入或先更新再并入，不弹窗，合并完成后自动切回原分支）。
+    func quickMergeBranch(source: BranchInfo, into target: BranchInfo, updateFirst: Bool) {
+        isBranchPopoverOpen = false
+        executeMergeBranch(
+            source: source,
+            into: target,
+            updateTargetFirst: updateFirst,
+            pushTargetAfter: false,
+            returnToOriginalBranch: true
+        )
+    }
+
     /// 将任意源分支并入任意指定目标分支（支持更新、推送与自动切回原分支）。
     func executeMergeBranch(
         source: BranchInfo,
@@ -1370,13 +1382,17 @@ final class AppState: ObservableObject, Identifiable {
         pushTargetAfter: Bool,
         returnToOriginalBranch: Bool
     ) {
-        guard let repo = repository, !isMergingBranches else { return }
+        guard let repo = repository, !isBranchOperationRunning else { return }
         let originalBranch = status.branchName
+        isSyncing = true
         isMergingBranches = true
         let involved: Set<String> = [source.name, target.name]
+        let initialTitle = updateTargetFirst
+            ? "正在更新并将 \(source.name) 并入 \(target.name)…"
+            : "正在将 \(source.name) 直接并入 \(target.name)…"
         let op = beginOperation(
             kind: .merge,
-            title: "正在准备将 \(source.name) 并入 \(target.name)…",
+            title: initialTitle,
             involvedBranchNames: involved,
             sourceBranchName: source.name,
             targetBranchName: target.name
@@ -1384,7 +1400,10 @@ final class AppState: ObservableObject, Identifiable {
         let opID = op.id
         Task { [weak self] in
             guard let self else { return }
-            defer { self.isMergingBranches = false }
+            defer {
+                self.isMergingBranches = false
+                self.isSyncing = false
+            }
             do {
                 let summary = try await repo.mergeBranch(
                     source: source,

@@ -930,7 +930,7 @@ actor GitRepository {
         invalidateDiffCache()
     }
 
-    /// 将源分支并入指定目标分支（支持合并前自动更新目标分支、合并后推送、以及合并完成后自动切回原分支）。
+    /// 将源分支并入指定目标分支（支持更新并入、直接并入、合并后推送以及合并完成后自动切回原分支）。
     func mergeBranch(
         source: BranchInfo,
         into target: BranchInfo,
@@ -944,51 +944,105 @@ actor GitRepository {
             throw GitError.commandFailed(command: "merge", exitCode: 1, stderr: "目标分支必须是本地分支")
         }
 
+        var effectiveSource = source
+        var effectiveTarget = target
+
         if updateTargetFirst {
             onProgress?("正在获取远程更新…")
             _ = try? await runner.run(["fetch", "--all", "--prune"], in: rootURL, allowFailure: true)
-            if !source.isRemote && !source.isCurrent && source.behind > 0 {
-                onProgress?("正在快进更新 \(source.name)…")
-                try? await fastForwardUpdateBranch(source)
+
+            // Fetch 后重新读取最新分支领先/落后状态，避免旧快照导致跳过快进更新
+            let freshBranches = (try? await loadBranches()) ?? []
+            if let matchedSource = freshBranches.first(where: { $0.fullName == source.fullName || ($0.isRemote == source.isRemote && $0.name == source.name) }) {
+                effectiveSource = matchedSource
+            }
+            if let matchedTarget = freshBranches.first(where: { !$0.isRemote && ($0.fullName == target.fullName || $0.name == target.name) }) {
+                effectiveTarget = matchedTarget
+            }
+
+            // 更新源分支（仅当落后且未分叉时安全快进；已有本地领先提交时保留本地提交）
+            if !effectiveSource.isRemote && effectiveSource.behind > 0 && effectiveSource.ahead == 0 {
+                onProgress?("正在快进更新 \(effectiveSource.name)…")
+                if effectiveSource.isCurrent {
+                    try await pull(strategy: .ffOnly)
+                } else {
+                    try await fastForwardUpdateBranch(effectiveSource)
+                }
+            }
+
+            // 在切换分支前先校验并更新目标分支，避免分叉时把工作区停留在目标分支
+            if effectiveTarget.upstream != nil && effectiveTarget.behind > 0 {
+                if effectiveTarget.ahead > 0 {
+                    throw GitError.commandFailed(
+                        command: "merge",
+                        exitCode: 1,
+                        stderr: "目标分支 \(effectiveTarget.name) 与远程存在分叉（↑\(effectiveTarget.ahead) ↓\(effectiveTarget.behind)），无法自动快进更新，请先手动同步或改用「直接并入」"
+                    )
+                }
+                if !effectiveTarget.isCurrent {
+                    onProgress?("正在快进更新 \(effectiveTarget.name)…")
+                    try await fastForwardUpdateBranch(effectiveTarget)
+                }
             }
         }
 
-        let switchedToTarget = !target.isCurrent
+        let switchedToTarget = !effectiveTarget.isCurrent
         if switchedToTarget {
-            onProgress?("正在切换到目标分支 \(target.name)…")
-            _ = try await runner.run(["checkout", target.name], in: rootURL)
+            onProgress?("正在切换到目标分支 \(effectiveTarget.name)…")
+            _ = try await runner.run(["checkout", effectiveTarget.name], in: rootURL)
         }
 
-        if updateTargetFirst {
-            if target.upstream != nil {
-                onProgress?("正在快进更新 \(target.name)…")
-                _ = try await runner.run(["pull", "--ff-only"], in: rootURL)
+        func restoreOriginalBranchIfSafe() async {
+            guard returnToOriginalBranch,
+                  switchedToTarget,
+                  let orig = originalBranchName,
+                  !orig.isEmpty,
+                  orig != effectiveTarget.name else { return }
+            // 若当前处于合并冲突态，必须保留在目标分支让冲突解决器处理
+            if let gitDir = GitRunner.resolveGitDir(for: rootURL),
+               FileManager.default.fileExists(atPath: gitDir.appendingPathComponent("MERGE_HEAD").path) {
+                return
             }
+            _ = try? await runner.run(["checkout", orig], in: rootURL, allowFailure: true)
         }
 
-        // 执行合并；若冲突会直接抛出错误并停留在目标分支供冲突解决器处理
-        onProgress?("正在将 \(source.name) 并入 \(target.name)…")
-        _ = try await runner.run(["merge", "--no-edit", source.name], in: rootURL)
+        do {
+            if updateTargetFirst && !switchedToTarget && effectiveTarget.upstream != nil && effectiveTarget.behind > 0 {
+                onProgress?("正在快进更新 \(effectiveTarget.name)…")
+                try await pull(strategy: .ffOnly)
+            }
 
-        var summary = "已将 \(source.name) 并入 \(target.name)"
-        if pushTargetAfter {
-            onProgress?("正在推送 \(target.name) 到远程…")
-            try await push(branchName: target.name, hasUpstream: target.upstream != nil, forceWithLease: false)
-            summary += "并已推送"
+            // 执行合并；若冲突会直接抛出错误并停留在目标分支供冲突解决器处理
+            onProgress?("正在将 \(effectiveSource.name) 并入 \(effectiveTarget.name)…")
+            _ = try await runner.run(["merge", "--no-edit", effectiveSource.name], in: rootURL)
+
+            var summary = updateTargetFirst
+                ? "已更新并将 \(effectiveSource.name) 并入 \(effectiveTarget.name)"
+                : "已将 \(effectiveSource.name) 并入 \(effectiveTarget.name)"
+
+            if pushTargetAfter {
+                onProgress?("正在推送 \(effectiveTarget.name) 到远程…")
+                try await push(branchName: effectiveTarget.name, hasUpstream: effectiveTarget.upstream != nil, forceWithLease: false)
+                summary += "并已推送"
+            }
+
+            if returnToOriginalBranch,
+               switchedToTarget,
+               let orig = originalBranchName,
+               !orig.isEmpty,
+               orig != effectiveTarget.name {
+                onProgress?("正在切回原分支 \(orig)…")
+                _ = try await runner.run(["checkout", orig], in: rootURL)
+                summary += "（已切回 \(orig)）"
+            }
+
+            invalidateDiffCache()
+            return summary
+        } catch {
+            await restoreOriginalBranchIfSafe()
+            invalidateDiffCache()
+            throw error
         }
-
-        if returnToOriginalBranch,
-           switchedToTarget,
-           let orig = originalBranchName,
-           !orig.isEmpty,
-           orig != target.name {
-            onProgress?("正在切回原分支 \(orig)…")
-            _ = try await runner.run(["checkout", orig], in: rootURL)
-            summary += "（已切回 \(orig)）"
-        }
-
-        invalidateDiffCache()
-        return summary
     }
 
     // MARK: - Submodules

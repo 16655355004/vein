@@ -594,20 +594,52 @@ private struct SidebarBranchRow: View {
 
             if !otherLocalBranches.isEmpty {
                 Menu("并入指定分支") {
-                    ForEach(otherLocalBranches) { target in
-                        Button("并入 \(target.name)\(target.behind > 0 ? "（先更新 ↓\(target.behind)）" : "")") {
-                            appState.openMergeIntoBranchSheet(source: branch, suggestedTarget: target)
+                    if otherLocalBranches.count <= 6 {
+                        Section("直接并入（本地直接合并）") {
+                            ForEach(otherLocalBranches) { target in
+                                Button("直接并入 \(target.name)") {
+                                    appState.quickMergeBranch(source: branch, into: target, updateFirst: false)
+                                }
+                                .disabled(appState.isBranchOperationRunning)
+                            }
+                        }
+                        Section("更新并入（先拉取快进再合并）") {
+                            ForEach(otherLocalBranches) { target in
+                                Button("更新并入 \(target.name)\(target.behind > 0 ? " (↓\(target.behind))" : "")") {
+                                    appState.quickMergeBranch(source: branch, into: target, updateFirst: true)
+                                }
+                                .disabled(appState.isBranchOperationRunning)
+                            }
+                        }
+                    } else {
+                        Menu("直接并入") {
+                            ForEach(otherLocalBranches) { target in
+                                Button("直接并入 \(target.name)") {
+                                    appState.quickMergeBranch(source: branch, into: target, updateFirst: false)
+                                }
+                                .disabled(appState.isBranchOperationRunning)
+                            }
+                        }
+                        Menu("更新并入") {
+                            ForEach(otherLocalBranches) { target in
+                                Button("更新并入 \(target.name)\(target.behind > 0 ? " (↓\(target.behind))" : "")") {
+                                    appState.quickMergeBranch(source: branch, into: target, updateFirst: true)
+                                }
+                                .disabled(appState.isBranchOperationRunning)
+                            }
                         }
                     }
                     Divider()
                     Button("自定义合并选项…") {
                         appState.openMergeIntoBranchSheet(source: branch)
                     }
+                    .disabled(appState.isBranchOperationRunning)
                 }
             } else {
                 Button("并入指定分支…") {
                     appState.openMergeIntoBranchSheet(source: branch)
                 }
+                .disabled(appState.isBranchOperationRunning)
             }
 
             Divider()

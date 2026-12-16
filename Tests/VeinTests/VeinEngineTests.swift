@@ -389,5 +389,40 @@ final class VeinEngineTests: XCTestCase {
         let mainTree = try await GitRunner.shared.run(["ls-tree", "--name-only", "main"], in: workA)
         XCTAssertTrue(mainTree.stdoutString.contains("feat.txt"))
         XCTAssertTrue(mainTree.stdoutString.contains("remote.txt"))
+
+        // 4. 模拟远程 main 又产生新提交但 workA 尚未 fetch（旧快照 behind == 0），验证「更新并入」会刷新状态并先快进再合并
+        _ = try await GitRunner.shared.run(["pull", "--ff-only"], in: workB)
+        try "remote-v2\n".write(to: workB.appendingPathComponent("remote-v2.txt"), atomically: true, encoding: .utf8)
+        _ = try await GitRunner.shared.run(["add", "-A"], in: workB)
+        _ = try await GitRunner.shared.run(["commit", "-m", "feat: remote v2"], in: workB)
+        _ = try await GitRunner.shared.run(["push", "origin", "main"], in: workB)
+
+        // workA 未 fetch，此时本地快照认为 main.behind == 0，然后在 feature/demo 上再做一个提交并「更新并入」main
+        let staleBranches = try await repoA.loadBranches()
+        let staleMain = try XCTUnwrap(staleBranches.first(where: { !$0.isRemote && $0.name == "main" }))
+        XCTAssertEqual(staleMain.behind, 0)
+
+        try "feat-v2\n".write(to: workA.appendingPathComponent("feat-v2.txt"), atomically: true, encoding: .utf8)
+        try await repoA.stageAll()
+        try await repoA.commit(message: "feat: demo v2", amend: false)
+
+        let branchesBeforeUpdateMerge = try await repoA.loadBranches()
+        let freshFeature = try XCTUnwrap(branchesBeforeUpdateMerge.first(where: { !$0.isRemote && $0.name == "feature/demo" }))
+        let updateMergeMsg = try await repoA.mergeBranch(
+            source: freshFeature,
+            into: staleMain,
+            updateTargetFirst: true,
+            pushTargetAfter: false,
+            returnToOriginalBranch: true,
+            originalBranchName: "feature/demo"
+        )
+        XCTAssertTrue(updateMergeMsg.contains("已更新并将 feature/demo 并入 main"))
+        XCTAssertTrue(updateMergeMsg.contains("已切回 feature/demo"))
+
+        let finalStatus = try await repoA.loadStatus()
+        XCTAssertEqual(finalStatus.branchName, "feature/demo")
+        let finalMainTree = try await GitRunner.shared.run(["ls-tree", "--name-only", "main"], in: workA)
+        XCTAssertTrue(finalMainTree.stdoutString.contains("remote-v2.txt"))
+        XCTAssertTrue(finalMainTree.stdoutString.contains("feat-v2.txt"))
     }
 }
