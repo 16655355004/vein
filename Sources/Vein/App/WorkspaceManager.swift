@@ -248,16 +248,22 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func handleWorktreeRemoved(at path: String, commonGitDirPath: String?) {
-        let targetCanonical = GitRunner.canonicalPath(for: path)
+    func handleWorktreeRemoved(at path: String, canonicalPath: String? = nil, commonGitDirPath: String?) {
+        let targetCanonical = canonicalPath ?? GitRunner.canonicalPath(for: path)
+        let targetStandardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        let matchesTarget: (String) -> Bool = { candidate in
+            let candCanonical = GitRunner.canonicalPath(for: candidate)
+            let candStandardized = URL(fileURLWithPath: candidate).standardizedFileURL.path
+            return candCanonical == targetCanonical || candStandardized == targetStandardized
+        }
         let matchingTabs = tabs.filter { tab in
             guard let repoPath = tab.currentRepo?.path else { return false }
-            return GitRunner.canonicalPath(for: repoPath) == targetCanonical
+            return matchesTarget(repoPath)
         }
         for tab in matchingTabs {
             closeTab(tab)
         }
-        recentRepos.removeAll { GitRunner.canonicalPath(for: $0.path) == targetCanonical }
+        recentRepos.removeAll { matchesTarget($0.path) }
         if let data = try? JSONEncoder().encode(recentRepos) {
             UserDefaults.standard.set(data, forKey: Self.recentReposKey)
         }

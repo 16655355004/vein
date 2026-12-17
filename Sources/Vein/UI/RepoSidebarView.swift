@@ -124,8 +124,8 @@ struct RepoSidebarView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    // 0. Worktrees（与 Fork 一致置顶展示，支持多工作树并行切换与管理）
-                    if !appState.worktrees.isEmpty {
+                    // 0. Worktrees（仅当存在附加工作树时展示，删除最后一个 Worktree 后自动收起，避免主仓库单独残留为 Worktrees 1）
+                    if appState.worktrees.contains(where: { !$0.isMain }) {
                         SidebarSectionHeader(
                             title: "Worktrees",
                             count: filteredWorktrees.count,

@@ -1277,13 +1277,22 @@ final class AppState: ObservableObject, Identifiable {
         isWorktreeBusy = true
         let commonDir = commonGitDirPath
         let removedPath = worktree.path
+        // 删除前先解析规范路径，避免目录删除后符号链接无法解析导致对应标签页未被关闭
+        let canonicalRemovedPath = GitRunner.canonicalPath(for: removedPath)
+        let executionRepo = (worktree.isCurrent ? mainWorktree.map { GitRepository(rootURL: $0.url) } : nil) ?? repo
         let name = worktree.displayName
         Task {
             defer { isWorktreeBusy = false }
             do {
-                try await repo.removeWorktree(path: removedPath, force: force)
-                workspace?.handleWorktreeRemoved(at: removedPath, commonGitDirPath: commonDir)
-                refreshAll(includeCommits: true, silent: true)
+                try await executionRepo.removeWorktree(path: removedPath, force: force)
+                workspace?.handleWorktreeRemoved(
+                    at: removedPath,
+                    canonicalPath: canonicalRemovedPath,
+                    commonGitDirPath: commonDir
+                )
+                if !worktree.isCurrent {
+                    refreshAll(includeCommits: true, silent: true)
+                }
                 workspace?.activeState.showToast("已移除 Worktree「\(name)」")
             } catch {
                 showToast("移除 Worktree 失败：\(error.localizedDescription)", isError: true)
