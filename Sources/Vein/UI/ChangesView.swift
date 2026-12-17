@@ -1,9 +1,11 @@
 import SwiftUI
+import AppKit
 
 struct ChangesView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.veinFontScale) private var fontScale
     @State private var sidebarWidth: CGFloat = 278
+    @State private var keyMonitor: Any?
 
     private var filteredStaged: [FileChange] {
         filterFiles(appState.status.staged)
@@ -121,6 +123,73 @@ struct ChangesView: View {
             DiffWorkspacePane()
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 .background(VeinTheme.canvas)
+        }
+        .onAppear { installChangesKeyboardMonitor() }
+        .onDisappear { removeChangesKeyboardMonitor() }
+    }
+
+    private func installChangesKeyboardMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard appState.activeTab == .changes,
+                  !appState.isCommandPaletteOpen,
+                  !appState.isBranchPopoverOpen,
+                  !appState.isRepoPopoverOpen,
+                  appState.pendingDestructiveAction == nil,
+                  appState.filePendingDiscard == nil,
+                  appState.pendingHardResetCommit == nil else {
+                return event
+            }
+            // 不拦截任何文本输入焦点（筛选框、提交说明框、Diff 搜索框等）
+            if let responder = NSApp.keyWindow?.firstResponder,
+               responder is NSTextView || responder is NSTextField {
+                return event
+            }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods.isEmpty else { return event }
+
+            let visibleFiles = filteredStaged + filteredUnstaged
+            guard !visibleFiles.isEmpty else { return event }
+
+            switch event.keyCode {
+            case 126: // Up arrow
+                stepSelection(in: visibleFiles, delta: -1)
+                return nil
+            case 125: // Down arrow
+                stepSelection(in: visibleFiles, delta: 1)
+                return nil
+            case 49: // Space: 暂存 / 取消暂存当前选中文件
+                if let current = appState.selectedFile {
+                    if current.isStaged {
+                        appState.unstageFile(current)
+                    } else {
+                        appState.stageFile(current)
+                    }
+                    return nil
+                }
+                return event
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeChangesKeyboardMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    private func stepSelection(in files: [FileChange], delta: Int) {
+        if let current = appState.selectedFile,
+           let idx = files.firstIndex(where: { $0.id == current.id }) {
+            let nextIdx = min(max(0, idx + delta), files.count - 1)
+            if nextIdx != idx {
+                appState.selectFile(files[nextIdx])
+            }
+        } else if let first = files.first {
+            appState.selectFile(first)
         }
     }
 }
@@ -332,7 +401,7 @@ private struct CommitComposerView: View {
     }
 
     private var editorHeight: CGFloat {
-        isExpanded ? 148 : 66
+        ceil((isExpanded ? 148 : 66) * max(1.0, fontScale))
     }
 
     var body: some View {
@@ -640,9 +709,13 @@ private struct DiffWorkspacePane: View {
                     .fill(VeinTheme.hairline)
                     .frame(height: 1)
 
-                // Content: 冲突文件优先使用内置冲突解决视图
-                if file.kind == .unmerged, let conflictDoc = appState.currentConflictDoc {
-                    ConflictResolverView(file: file, document: conflictDoc)
+                // Content: 冲突文件优先使用内置冲突解决视图；二进制/删除类冲突提供专用兜底面板
+                if file.kind == .unmerged {
+                    if let conflictDoc = appState.currentConflictDoc {
+                        ConflictResolverView(file: file, document: conflictDoc)
+                    } else {
+                        NonTextConflictResolverView(file: file)
+                    }
                 } else if let diff = appState.currentWorkingDiff {
                     if diff.isBinary {
                         DiffPlaceholderView(icon: "doc.zipper", title: "二进制文件已变更", subtitle: file.path)
@@ -651,14 +724,15 @@ private struct DiffWorkspacePane: View {
                     } else if diff.hunks.isEmpty {
                         DiffPlaceholderView(icon: "doc", title: "无文本差异", subtitle: "仅权限变更、空文件或纯重命名")
                     } else {
-                        NativeDiffView(
+                        SearchableDiffView(
                             diff: diff,
                             mode: appState.diffDisplayMode,
                             isInteractive: true,
                             selectedLineIDs: $appState.selectedDiffLineIDs,
                             onStageHunk: { hunk in appState.stageOrUnstageHunk(hunk) },
-                            onDiscardHunk: { hunk in appState.discardHunk(hunk) },
-                            onApplySelectedLines: { hunk in appState.applySelectedLines(in: hunk) }
+                            onDiscardHunk: { hunk in appState.requestDiscardHunk(hunk) },
+                            onApplySelectedLines: { hunk in appState.applySelectedLines(in: hunk) },
+                            onCopied: { msg in appState.showToast(msg) }
                         )
                     }
                 } else {

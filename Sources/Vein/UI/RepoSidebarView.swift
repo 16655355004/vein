@@ -1016,7 +1016,7 @@ private struct SidebarBranchRow: View {
                     appState.deleteBranch(branch, force: false)
                 }
                 Button("强制删除分支 (-D)", role: .destructive) {
-                    appState.deleteBranch(branch, force: true)
+                    appState.requestForceDeleteBranch(branch)
                 }
             }
         }
@@ -1065,7 +1065,7 @@ private struct SidebarTagRow: View {
             Button("推送标签到 origin") { appState.pushTag(tag) }
             Button("复制标签名") { appState.copyToClipboard(tag.name, label: "已复制标签名") }
             Divider()
-            Button("删除本地标签", role: .destructive) { appState.deleteTag(tag) }
+            Button("删除本地标签", role: .destructive) { appState.requestDeleteTag(tag) }
         }
     }
 }
@@ -1103,7 +1103,7 @@ private struct SidebarStashRow: View {
             Button("应用贮藏 (Apply)") { appState.applyStash(stash) }
             Button("弹出贮藏 (Pop)") { appState.popStash(stash) }
             Divider()
-            Button("删除贮藏 (Drop)", role: .destructive) { appState.dropStash(stash) }
+            Button("删除贮藏 (Drop)", role: .destructive) { appState.requestDropStash(stash) }
         }
     }
 }

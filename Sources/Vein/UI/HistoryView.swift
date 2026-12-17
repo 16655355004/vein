@@ -260,11 +260,12 @@ private struct CommitInspectorPane: View {
                     } else if diff.hunks.isEmpty {
                         DiffPlaceholderView(icon: "doc", title: "无文本差异", subtitle: diff.path)
                     } else {
-                        NativeDiffView(
+                        SearchableDiffView(
                             diff: diff,
                             mode: appState.diffDisplayMode,
                             isInteractive: false,
-                            selectedLineIDs: $dummySelection
+                            selectedLineIDs: $dummySelection,
+                            onCopied: { msg in appState.showToast(msg) }
                         )
                     }
                 } else {

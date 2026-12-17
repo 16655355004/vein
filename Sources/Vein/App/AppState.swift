@@ -1,6 +1,90 @@
 import SwiftUI
 import AppKit
 
+enum PendingDestructiveAction: Identifiable {
+    case discardHunk(DiffHunk, fileName: String)
+    case forceDeleteBranch(BranchInfo)
+    case deleteTag(TagInfo)
+    case dropStash(StashEntry)
+    case abortRepoOperation(RepoOperationState)
+
+    var id: String {
+        switch self {
+        case .discardHunk(let hunk, let fileName): return "discard-hunk:\(fileName):\(hunk.id)"
+        case .forceDeleteBranch(let branch): return "force-delete-branch:\(branch.id)"
+        case .deleteTag(let tag): return "delete-tag:\(tag.id)"
+        case .dropStash(let stash): return "drop-stash:\(stash.id)"
+        case .abortRepoOperation(let state): return "abort-op:\(String(describing: state))"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .discardHunk(_, let fileName):
+            return "确认放弃 \(fileName) 中的此改动块？"
+        case .forceDeleteBranch(let branch):
+            return "确认强制删除分支 \(branch.name) (-D)？"
+        case .deleteTag(let tag):
+            return "确认删除本地标签 \(tag.name)？"
+        case .dropStash(let stash):
+            return "确认删除贮藏 \(stash.ref)？"
+        case .abortRepoOperation(let state):
+            return "确认中止当前\(state.badgeText ?? "操作")？"
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch self {
+        case .discardHunk: return "放弃此改动块"
+        case .forceDeleteBranch: return "强制删除 (-D)"
+        case .deleteTag: return "删除标签"
+        case .dropStash: return "删除贮藏"
+        case .abortRepoOperation(let state): return "中止\(state.badgeText ?? "操作")"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .discardHunk(let hunk, _):
+            return "将永久撤销该改动块（\(hunk.header)）中未暂存的修改，无法通过撤销恢复。"
+        case .forceDeleteBranch(let branch):
+            return "强制删除将忽略分支 \(branch.name) 是否已合并，该分支上尚未合并的提交可能难以找回。"
+        case .deleteTag(let tag):
+            return "将从本地仓库移除标签 \(tag.name)（\(tag.commitHash)），不会影响远程标签。"
+        case .dropStash(let stash):
+            return "将永久删除贮藏 \(stash.ref)（\(stash.message)），删除后无法直接恢复。"
+        case .abortRepoOperation(let state):
+            return "将中止正在进行的\(state.badgeText ?? "操作")并恢复到操作前状态，当前已解决的冲突修改会被丢弃。"
+        }
+    }
+}
+
+enum PendingCloudAIAction: Identifiable {
+    case generateCommit
+    case reviewDiff
+
+    var id: String {
+        switch self {
+        case .generateCommit: return "generateCommit"
+        case .reviewDiff: return "reviewDiff"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .generateCommit: return "确认向云端 AI 发送变更摘要？"
+        case .reviewDiff: return "确认向云端 AI 发送代码审查上下文？"
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch self {
+        case .generateCommit: return "信任并生成"
+        case .reviewDiff: return "信任并审查"
+        }
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject, Identifiable {
     let id = UUID()
@@ -104,6 +188,14 @@ final class AppState: ObservableObject, Identifiable {
     @Published var filePendingDiscard: FileChange? = nil
     @Published var pendingHardResetCommit: CommitSummary? = nil
     @Published var pendingForcePush: Bool = false
+    @Published var pendingDestructiveAction: PendingDestructiveAction? = nil
+    @Published var pendingCloudAIConsent: PendingCloudAIAction? = nil
+
+    var currentRepoHasCommitRulesFile: Bool {
+        guard let root = currentRepo?.url else { return false }
+        let candidates = [".vein-commit-rules", ".git-commit-rules", ".commit-rules"]
+        return candidates.contains { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
+    }
 
     // MARK: - Worktree Derived Properties
 
@@ -165,6 +257,15 @@ final class AppState: ObservableObject, Identifiable {
     private var searchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var branchFeedbackTask: Task<Void, Never>?
+    private var conflictUndoStacks: [String: [String]] = [:]
+    @Published private(set) var conflictUndoRevision: Int = 0
+    private var pendingBackgroundRefreshScope: FileWatchScope? = nil
+
+    var canUndoConflictResolution: Bool {
+        _ = conflictUndoRevision
+        guard let path = currentConflictDoc?.path else { return false }
+        return !(conflictUndoStacks[path]?.isEmpty ?? true)
+    }
 
     private static let diffModeKey = "com.vein.diffDisplayMode"
     private static let autoPushKey = "com.vein.autoPushAfterCommit"
@@ -334,13 +435,32 @@ final class AppState: ObservableObject, Identifiable {
                 watchPaths.append(commonGitDir.path)
             }
         }
-        let watcher = FileWatcher(paths: watchPaths, gitDirs: gitDirs) { [weak self] in
+        let watcher = FileWatcher(paths: watchPaths, gitDirs: gitDirs) { [weak self] scope in
             Task { @MainActor [weak self] in
-                self?.refreshAll(includeCommits: true, silent: true)
+                self?.handleFileWatchEvent(scope: scope)
             }
         }
         watcher.start()
         self.fileWatcher = watcher
+    }
+
+    /// P1-1: 前台标签页按事件分级刷新（工作区保存不重算提交图）；后台标签页仅标脏，切换激活时再刷新。
+    private func handleFileWatchEvent(scope: FileWatchScope) {
+        if let workspace, workspace.activeTabID != id {
+            if pendingBackgroundRefreshScope == nil {
+                pendingBackgroundRefreshScope = scope
+            } else {
+                pendingBackgroundRefreshScope?.merge(scope)
+            }
+            return
+        }
+        refreshAll(includeCommits: scope == .refsAndHistory, silent: true)
+    }
+
+    func handleTabBecameActive() {
+        guard let pending = pendingBackgroundRefreshScope else { return }
+        pendingBackgroundRefreshScope = nil
+        refreshAll(includeCommits: pending == .refsAndHistory, silent: true)
     }
 
     // MARK: - Parallel Refresh
@@ -730,6 +850,46 @@ final class AppState: ObservableObject, Identifiable {
         }
     }
 
+    func requestDiscardHunk(_ hunk: DiffHunk) {
+        guard let diff = currentWorkingDiff, !diff.isStaged else { return }
+        let name = selectedFile?.fileName ?? (diff.path as NSString).lastPathComponent
+        pendingDestructiveAction = .discardHunk(hunk, fileName: name)
+    }
+
+    func requestForceDeleteBranch(_ branch: BranchInfo) {
+        pendingDestructiveAction = .forceDeleteBranch(branch)
+    }
+
+    func requestDeleteTag(_ tag: TagInfo) {
+        pendingDestructiveAction = .deleteTag(tag)
+    }
+
+    func requestDropStash(_ stash: StashEntry) {
+        pendingDestructiveAction = .dropStash(stash)
+    }
+
+    func requestAbortRepoOperation() {
+        guard status.repoState != .clean else { return }
+        pendingDestructiveAction = .abortRepoOperation(status.repoState)
+    }
+
+    func executePendingDestructiveAction() {
+        guard let action = pendingDestructiveAction else { return }
+        pendingDestructiveAction = nil
+        switch action {
+        case .discardHunk(let hunk, _):
+            discardHunk(hunk)
+        case .forceDeleteBranch(let branch):
+            deleteBranch(branch, force: true)
+        case .deleteTag(let tag):
+            deleteTag(tag)
+        case .dropStash(let stash):
+            dropStash(stash)
+        case .abortRepoOperation:
+            abortRepoOperation()
+        }
+    }
+
     func discardHunk(_ hunk: DiffHunk) {
         guard let repo = repository, let diff = currentWorkingDiff, !diff.isStaged else { return }
         let patch = DiffParser.buildHunkPatch(file: diff, hunk: hunk)
@@ -853,7 +1013,19 @@ final class AppState: ObservableObject, Identifiable {
 
     // MARK: - AI 生成提交说明
 
-    func generateAICommitMessage() {
+    func confirmCloudAIConsent() {
+        guard let action = pendingCloudAIConsent else { return }
+        pendingCloudAIConsent = nil
+        aiCommit.markCloudPrivacyAcknowledged()
+        switch action {
+        case .generateCommit:
+            generateAICommitMessage(bypassCloudConsent: true)
+        case .reviewDiff:
+            reviewChangesWithAI(bypassCloudConsent: true)
+        }
+    }
+
+    func generateAICommitMessage(bypassCloudConsent: Bool = false) {
         if aiCommit.isGenerating {
             aiCommit.cancel()
             showToast("已取消 AI 生成")
@@ -872,16 +1044,25 @@ final class AppState: ObservableObject, Identifiable {
             return
         }
 
+        if !bypassCloudConsent && !aiCommit.config.isLoopbackEndpoint && !aiCommit.hasAcknowledgedCloudPrivacy {
+            pendingCloudAIConsent = .generateCommit
+            return
+        }
+
         let stagedSnapshot = status.staged
         let unstagedSnapshot = status.unstaged
         let branchSnapshot = status.branchName
+        let trustRepoRules = currentRepo.map { aiCommit.isRepositoryRulesTrusted(for: $0.path) } ?? false
+        let shouldRedact = aiCommit.config.redactSensitiveData
 
         Task { [weak self] in
             guard let self else { return }
             let context = await repo.loadCommitDiffSummary(
                 staged: stagedSnapshot,
                 unstaged: unstagedSnapshot,
-                branchName: branchSnapshot
+                branchName: branchSnapshot,
+                includeRepositoryRules: trustRepoRules,
+                redactSecrets: shouldRedact
             )
             guard !context.isEmpty else {
                 self.showToast("未检测到可分析的文本改动", isError: true)
@@ -913,7 +1094,7 @@ final class AppState: ObservableObject, Identifiable {
         isAISettingsSheetOpen = true
     }
 
-    func reviewChangesWithAI() {
+    func reviewChangesWithAI(bypassCloudConsent: Bool = false) {
         if aiCommit.isReviewing {
             aiCommit.cancelReview()
             showToast("已取消 AI 代码审查")
@@ -931,9 +1112,16 @@ final class AppState: ObservableObject, Identifiable {
             return
         }
 
+        if !bypassCloudConsent && !aiCommit.config.isLoopbackEndpoint && !aiCommit.hasAcknowledgedCloudPrivacy {
+            pendingCloudAIConsent = .reviewDiff
+            return
+        }
+
         let stagedSnapshot = status.staged
         let unstagedSnapshot = status.unstaged
         let branchSnapshot = status.branchName
+        let trustRepoRules = currentRepo.map { aiCommit.isRepositoryRulesTrusted(for: $0.path) } ?? false
+        let shouldRedact = aiCommit.config.redactSensitiveData
         aiReviewResult = ""
         aiReviewError = nil
         isAIReviewSheetOpen = true
@@ -942,7 +1130,9 @@ final class AppState: ObservableObject, Identifiable {
             let context = await repo.loadCommitDiffSummary(
                 staged: stagedSnapshot,
                 unstaged: unstagedSnapshot,
-                branchName: branchSnapshot
+                branchName: branchSnapshot,
+                includeRepositoryRules: trustRepoRules,
+                redactSecrets: shouldRedact
             )
             guard !context.isEmpty else {
                 aiReviewError = "未检测到可分析的文本改动"
@@ -1057,10 +1247,16 @@ final class AppState: ObservableObject, Identifiable {
 
     func resolveConflictBlock(_ blockID: Int, choice: ConflictResolutionChoice) {
         guard let repo = repository, let doc = currentConflictDoc else { return }
+        let snapshot = ConflictParser.serialize(doc)
         let updated = ConflictParser.resolve(document: doc, blockID: blockID, choice: choice)
         Task {
             do {
                 try await repo.writeWorkingFile(path: doc.path, content: updated)
+                var stack = self.conflictUndoStacks[doc.path] ?? []
+                stack.append(snapshot)
+                if stack.count > 25 { stack.removeFirst() }
+                self.conflictUndoStacks[doc.path] = stack
+                self.conflictUndoRevision += 1
                 let newDoc = ConflictParser.parse(content: updated, path: doc.path)
                 self.currentConflictDoc = newDoc
                 if !newDoc.hasConflicts {
@@ -1074,12 +1270,34 @@ final class AppState: ObservableObject, Identifiable {
 
     func resolveAllConflictsInCurrentFile(choice: ConflictResolutionChoice) {
         guard let repo = repository, let doc = currentConflictDoc else { return }
+        let snapshot = ConflictParser.serialize(doc)
         let updated = ConflictParser.resolveAll(document: doc, choice: choice)
         Task {
             do {
                 try await repo.writeWorkingFile(path: doc.path, content: updated)
+                var stack = self.conflictUndoStacks[doc.path] ?? []
+                stack.append(snapshot)
+                if stack.count > 25 { stack.removeFirst() }
+                self.conflictUndoStacks[doc.path] = stack
+                self.conflictUndoRevision += 1
                 self.currentConflictDoc = ConflictParser.parse(content: updated, path: doc.path)
                 showToast("已解决全部冲突块，请确认后暂存")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func undoConflictResolution() {
+        guard let repo = repository, let doc = currentConflictDoc else { return }
+        guard var stack = conflictUndoStacks[doc.path], let previous = stack.popLast() else { return }
+        Task {
+            do {
+                try await repo.writeWorkingFile(path: doc.path, content: previous)
+                self.conflictUndoStacks[doc.path] = stack
+                self.conflictUndoRevision += 1
+                self.currentConflictDoc = ConflictParser.parse(content: previous, path: doc.path)
+                showToast("已撤销上一步冲突解决")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -1091,8 +1309,25 @@ final class AppState: ObservableObject, Identifiable {
         Task {
             do {
                 try await repo.resolveConflictWholeFile(path: path, useOurs: useOurs)
+                self.conflictUndoStacks.removeValue(forKey: path)
+                self.conflictUndoRevision += 1
                 refreshAll(includeCommits: false, silent: true)
                 showToast(useOurs ? "已采用当前版本并暂存" : "已采用传入版本并暂存")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func removeConflictedFile(path: String) {
+        guard let repo = repository else { return }
+        Task {
+            do {
+                try await repo.removeConflictedFile(path: path)
+                self.conflictUndoStacks.removeValue(forKey: path)
+                self.conflictUndoRevision += 1
+                refreshAll(includeCommits: false, silent: true)
+                showToast("已删除冲突文件并暂存")
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -1376,17 +1611,7 @@ final class AppState: ObservableObject, Identifiable {
             showToast("目录不存在：\(worktree.path)", isError: true)
             return
         }
-        let escaped = worktree.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "cd " & quoted form of "\(escaped)"
-        end tell
-        """
-        if let appleScript = NSAppleScript(source: script) {
-            var err: NSDictionary?
-            appleScript.executeAndReturnError(&err)
-        }
+        launchTerminal(at: worktree.url)
     }
 
     func createBranch(name: String, startPoint: String? = nil) {
@@ -1628,6 +1853,11 @@ final class AppState: ObservableObject, Identifiable {
     /// 快捷并入指定目标分支（支持直接并入或先更新再并入，不弹窗，合并完成后自动切回原分支）。
     func quickMergeBranch(source: BranchInfo, into target: BranchInfo, updateFirst: Bool) {
         isBranchPopoverOpen = false
+        // P1-5: 脏工作区下禁止直接跨分支切换合并，明确提示用户先提交或贮藏
+        if !target.isCurrent && status.hasChanges {
+            showToast("工作区存在未提交改动，请先提交或按 ⌥⌘S 贮藏后再并入 \(target.name)", isError: true)
+            return
+        }
         executeMergeBranch(
             source: source,
             into: target,
@@ -1906,15 +2136,36 @@ final class AppState: ObservableObject, Identifiable {
 
     func openInTerminal() {
         guard let repo = currentRepo else { return }
-        let script = """
-        tell application "Terminal"
-            activate
-            do script "cd " & quoted form of "\(repo.path)"
-        end tell
-        """
-        if let appleScript = NSAppleScript(source: script) {
-            var err: NSDictionary?
-            appleScript.executeAndReturnError(&err)
+        launchTerminal(at: repo.url)
+    }
+
+    private func launchTerminal(at directoryURL: URL) {
+        let targetURL = directoryURL.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            showToast("目录不存在：\(targetURL.path)", isError: true)
+            return
+        }
+
+        if let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([targetURL], withApplicationAt: terminalURL, configuration: config) { [weak self] _, error in
+                if let error {
+                    Task { @MainActor [weak self] in
+                        self?.showToast("无法在终端中打开：\(error.localizedDescription)", isError: true)
+                    }
+                }
+            }
+            return
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", "Terminal", targetURL.path]
+        do {
+            try process.run()
+        } catch {
+            showToast("无法在终端中打开：\(error.localizedDescription)", isError: true)
         }
     }
 

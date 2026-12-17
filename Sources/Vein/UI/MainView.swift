@@ -247,6 +247,50 @@ private struct ActiveWorkspaceView: View {
                      : "将删除工作目录 \(wt.path) 并解除 Worktree 关联，分支与提交历史会保留。")
             }
         }
+        .confirmationDialog(
+            appState.pendingDestructiveAction?.title ?? "确认操作？",
+            isPresented: Binding(
+                get: { appState.pendingDestructiveAction != nil },
+                set: { if !$0 { appState.pendingDestructiveAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = appState.pendingDestructiveAction {
+                Button(action.confirmButtonTitle, role: .destructive) {
+                    appState.executePendingDestructiveAction()
+                }
+            }
+            Button("取消", role: .cancel) {
+                appState.pendingDestructiveAction = nil
+            }
+        } message: {
+            if let action = appState.pendingDestructiveAction {
+                Text(action.message)
+            }
+        }
+        .confirmationDialog(
+            appState.pendingCloudAIConsent?.title ?? "确认使用云端 AI？",
+            isPresented: Binding(
+                get: { appState.pendingCloudAIConsent != nil },
+                set: { if !$0 { appState.pendingCloudAIConsent = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = appState.pendingCloudAIConsent {
+                Button(action.confirmButtonTitle) {
+                    appState.confirmCloudAIConsent()
+                }
+            }
+            Button("前往 AI 设置…") {
+                appState.pendingCloudAIConsent = nil
+                appState.openAISettings()
+            }
+            Button("取消", role: .cancel) {
+                appState.pendingCloudAIConsent = nil
+            }
+        } message: {
+            Text("当前接口为云端地址（\(appState.aiCommit.config.baseURL)），本次操作将发送工作区变更摘要与代码片段。Vein 默认已开启敏感文件过滤与密钥脱敏；如需完全离线，可在 AI 设置中切换至本地 Ollama。")
+        }
     }
 
     @ViewBuilder

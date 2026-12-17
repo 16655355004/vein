@@ -440,7 +440,10 @@ struct BranchAndStashPopover: View {
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.accent)
-                                    Button("删除") { appState.dropStash(stash) }
+                                    Button("删除") {
+                                        appState.isBranchPopoverOpen = false
+                                        appState.requestDropStash(stash)
+                                    }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.delText)
@@ -493,7 +496,10 @@ struct BranchAndStashPopover: View {
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.accent)
-                                    Button("删除") { appState.deleteTag(tag) }
+                                    Button("删除") {
+                                        appState.isBranchPopoverOpen = false
+                                        appState.requestDeleteTag(tag)
+                                    }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 10.6, weight: .medium))
                                         .foregroundColor(VeinTheme.delText)
@@ -769,7 +775,10 @@ private struct BranchRowItem: View {
             if !branch.isCurrent && !branch.isRemote {
                 Divider()
                 Button("删除分支") { appState.deleteBranch(branch, force: false) }
-                Button("强制删除分支 (-D)", role: .destructive) { appState.deleteBranch(branch, force: true) }
+                Button("强制删除分支 (-D)", role: .destructive) {
+                    appState.isBranchPopoverOpen = false
+                    appState.requestForceDeleteBranch(branch)
+                }
             }
         }
     }
@@ -850,6 +859,8 @@ struct AISettingsSheet: View {
     @State private var detailLevel: AICommitDetailLevel = .detailed
     @State private var language: AICommitLanguage = .chinese
     @State private var customRules: String = ""
+    @State private var redactSensitiveData: Bool = true
+    @State private var trustRepoCommitRules: Bool = false
     @FocusState private var focusedField: Field?
 
     enum Field { case baseURL, model, apiKey, customRules }
@@ -966,13 +977,35 @@ struct AISettingsSheet: View {
                     .font(.system(size: 10.8))
                     .foregroundColor(VeinTheme.textMuted)
 
-                fieldBlock(title: "自定义提交规范（可选，也支持仓库内 .vein-commit-rules）") {
+                fieldBlock(title: "自定义提交规范（可选）") {
                     TextField("例如：每条正文带模块名、开头加 Emoji 或关联 Jira 单号…", text: $customRules)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.8))
                         .foregroundColor(VeinTheme.textPrimary)
                         .focused($focusedField, equals: .customRules)
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("外发前自动过滤敏感文件（.env / 密钥文件）并脱敏凭据", isOn: $redactSensitiveData)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11.2))
+                        .foregroundColor(VeinTheme.textPrimary)
+
+                    if appState.currentRepo != nil {
+                        Toggle(
+                            appState.currentRepoHasCommitRulesFile
+                                ? "信任并加载当前仓库的 .vein-commit-rules 提交规范"
+                                : "允许读取当前仓库的 .vein-commit-rules（默认不信任外部仓库规则）",
+                            isOn: $trustRepoCommitRules
+                        )
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11.2))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    }
+                }
+                .padding(.top, 2)
             }
 
             if !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isEndpointValid {
@@ -1008,6 +1041,12 @@ struct AISettingsSheet: View {
             detailLevel = aiCommit.config.detailLevel
             language = aiCommit.config.language
             customRules = aiCommit.config.customRules
+            redactSensitiveData = aiCommit.config.redactSensitiveData
+            if let repoPath = appState.currentRepo?.path {
+                trustRepoCommitRules = aiCommit.isRepositoryRulesTrusted(for: repoPath)
+            } else {
+                trustRepoCommitRules = false
+            }
             focusedField = apiKey.isEmpty ? .apiKey : .baseURL
         }
     }
@@ -1042,8 +1081,12 @@ struct AISettingsSheet: View {
             apiKey: apiKey,
             detailLevel: detailLevel,
             language: language,
-            customRules: customRules
+            customRules: customRules,
+            redactSensitiveData: redactSensitiveData
         )
+        if let repoPath = appState.currentRepo?.path {
+            aiCommit.setRepositoryRulesTrusted(trustRepoCommitRules, for: repoPath)
+        }
         appState.isAISettingsSheetOpen = false
         if shouldGenerate && aiCommit.config.isConfigured {
             appState.generateAICommitMessage()

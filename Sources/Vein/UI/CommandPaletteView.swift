@@ -73,7 +73,7 @@ struct CommandPaletteOverlay: View {
                     subtitle: "恢复到操作开始前的状态",
                     icon: "xmark.circle",
                     shortcut: nil,
-                    perform: { appState.abortRepoOperation() }
+                    perform: { appState.requestAbortRepoOperation() }
                 ))
             }
             items.append(PaletteAction(

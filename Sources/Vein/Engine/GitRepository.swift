@@ -23,6 +23,53 @@ actor GitRepository {
         diffCacheOrder.removeAll(keepingCapacity: true)
     }
 
+    // MARK: - Reference & Argument Safety Validation (P0-2)
+
+    nonisolated static func validateRefName(_ raw: String) throws -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.hasPrefix("-") else {
+            throw GitError.invalidReference(raw)
+        }
+        let forbiddenSubstrings = ["..", "@{", "//", "\\"]
+        if forbiddenSubstrings.contains(where: { clean.contains($0) }) {
+            throw GitError.invalidReference(raw)
+        }
+        let forbiddenChars = CharacterSet.whitespacesAndNewlines
+            .union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "~^:?*["))
+        if clean.rangeOfCharacter(from: forbiddenChars) != nil {
+            throw GitError.invalidReference(raw)
+        }
+        if clean.hasPrefix("/") || clean.hasSuffix("/") || clean.hasSuffix(".") || clean.hasSuffix(".lock") || clean == "@" {
+            throw GitError.invalidReference(raw)
+        }
+        return clean
+    }
+
+    nonisolated static func validateCommitish(_ raw: String) throws -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.hasPrefix("-") else {
+            throw GitError.invalidReference(raw)
+        }
+        let forbiddenChars = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        if clean.rangeOfCharacter(from: forbiddenChars) != nil {
+            throw GitError.invalidReference(raw)
+        }
+        return clean
+    }
+
+    nonisolated static func validateRemoteName(_ raw: String) throws -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.hasPrefix("-") else {
+            throw GitError.invalidReference(raw)
+        }
+        let forbiddenChars = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        if clean.rangeOfCharacter(from: forbiddenChars) != nil {
+            throw GitError.invalidReference(raw)
+        }
+        return clean
+    }
+
     private func cachedDiff(forKey key: String) -> DiffFile? {
         diffCache[key]
     }
@@ -43,7 +90,7 @@ actor GitRepository {
 
     func loadStatus() async throws -> RepoStatusSummary {
         async let statusTask = runner.run(
-            ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
+            ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"],
             in: rootURL
         )
         async let unstagedStatsTask = runner.run(
@@ -263,8 +310,9 @@ actor GitRepository {
     // MARK: - Commit Log (Topological Order + Refs)
 
     func resolveCommitHash(for ref: String) async -> String? {
+        guard let cleanRef = try? Self.validateCommitish(ref) else { return nil }
         let res = try? await runner.run(
-            ["rev-parse", "--verify", "\(ref)^{commit}"],
+            ["rev-parse", "--verify", "\(cleanRef)^{commit}"],
             in: rootURL,
             allowFailure: true
         )
@@ -287,7 +335,8 @@ actor GitRepository {
             "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cr%x1f%s%x1f%D%x1e"
         ]
         if let refFilter, !refFilter.isEmpty {
-            args.append(refFilter)
+            let cleanFilter = try Self.validateCommitish(refFilter)
+            args.append(cleanFilter)
         } else if allBranches {
             args.append("--all")
         }
@@ -295,9 +344,11 @@ actor GitRepository {
         if !trimmedSearch.isEmpty {
             switch scope {
             case .message:
+                args.append("--fixed-strings")
                 args.append("--regexp-ignore-case")
                 args.append("--grep=\(trimmedSearch)")
             case .author:
+                args.append("--fixed-strings")
                 args.append("--regexp-ignore-case")
                 args.append("--author=\(trimmedSearch)")
             case .path:
@@ -498,7 +549,23 @@ actor GitRepository {
         args.append("--")
         args.append(file.path)
 
-        let res = try await runner.run(args, in: rootURL, allowFailure: true)
+        let res = try await runner.run(args, in: rootURL, allowFailure: true, maxStdoutBytes: 4 * 1024 * 1024)
+        if res.stdoutTruncated {
+            let tooLarge = DiffFile(
+                path: file.path,
+                oldPath: file.oldPath,
+                isStaged: file.isStaged,
+                isBinary: false,
+                isTooLarge: true,
+                totalAdditions: file.additions ?? 0,
+                totalDeletions: file.deletions ?? 0,
+                headerLines: [],
+                hunks: [],
+                fileExtension: file.fileExtension
+            )
+            storeCachedDiff(tooLarge, forKey: cacheKey)
+            return tooLarge
+        }
         let parsed = DiffParser.parse(
             rawDiff: res.stdoutString,
             path: file.path,
@@ -576,7 +643,23 @@ actor GitRepository {
             args.append("-w")
         }
         args.append(contentsOf: [commitHash, "--", file.path])
-        let res = try await runner.run(args, in: rootURL, allowFailure: true)
+        let res = try await runner.run(args, in: rootURL, allowFailure: true, maxStdoutBytes: 4 * 1024 * 1024)
+        if res.stdoutTruncated {
+            let tooLarge = DiffFile(
+                path: file.path,
+                oldPath: file.oldPath,
+                isStaged: false,
+                isBinary: false,
+                isTooLarge: true,
+                totalAdditions: file.additions,
+                totalDeletions: file.deletions,
+                headerLines: [],
+                hunks: [],
+                fileExtension: (file.path as NSString).pathExtension.lowercased()
+            )
+            storeCachedDiff(tooLarge, forKey: cacheKey)
+            return tooLarge
+        }
         let parsed = DiffParser.parse(
             rawDiff: res.stdoutString,
             path: file.path,
@@ -624,6 +707,13 @@ actor GitRepository {
             if FileManager.default.fileExists(atPath: fullURL.path) {
                 try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
             }
+        } else if file.isStaged && file.kind == .added {
+            // P1-5: 已暂存的新增文件在 HEAD 中不存在，不能用 git restore --staged --worktree
+            _ = try await runner.run(["rm", "--cached", "-f", "--", file.path], in: rootURL)
+            let fullURL = rootURL.appendingPathComponent(file.path)
+            if FileManager.default.fileExists(atPath: fullURL.path) {
+                try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
+            }
         } else if file.isStaged {
             _ = try await runner.run(["restore", "--staged", "--worktree", "--", file.path], in: rootURL)
         } else {
@@ -662,7 +752,13 @@ actor GitRepository {
     /// 2. 注入完整 `--stat` 文件变更汇总，避免遗漏任何文件
     /// 3. 按文件独立分配 Diff 预算（总计 ~24,000 字符），避免单个大文件吞掉其余所有文件的改动
     /// 4. 覆盖最多 12 个新增未跟踪文本文件
-    func loadCommitDiffSummary(staged: [FileChange], unstaged: [FileChange], branchName: String = "") async -> String {
+    func loadCommitDiffSummary(
+        staged: [FileChange],
+        unstaged: [FileChange],
+        branchName: String = "",
+        includeRepositoryRules: Bool = false,
+        redactSecrets: Bool = true
+    ) async -> String {
         let useStaged = !staged.isEmpty
         let targetFiles = useStaged ? staged : unstaged
         guard !targetFiles.isEmpty else { return "" }
@@ -688,16 +784,21 @@ actor GitRepository {
                 metaLines.append("近期提交记录（参考模块 scope 与风格）：\n" + recentSubjects.joined(separator: "\n"))
             }
         }
-        if let repoRules = readRepositoryCommitRules() {
-            metaLines.append("仓库自定义提交规则：\n\(repoRules)")
+        // P0-6: 仅在用户显式信任该仓库后才读取仓库提交规则，并用数据标签隔离防止 Prompt 注入
+        if includeRepositoryRules, let repoRules = readRepositoryCommitRules() {
+            let sanitizedRules = redactSecrets ? AISecurityFilter.redactSecrets(in: repoRules) : repoRules
+            metaLines.append("<repository_commit_rules>\n\(sanitizedRules)\n</repository_commit_rules>")
         }
         if !metaLines.isEmpty {
             sections.append("### 仓库上下文：\n" + metaLines.joined(separator: "\n"))
         }
 
-        // 2. 全量变更文件清单（不再 40 个截断，展示完整清单与增删统计）
+        // 2. 全量变更文件清单（敏感文件在开启脱敏时仅标注跳过计数，不暴露内容）
+        let sensitiveSkippedCount = redactSecrets ? targetFiles.filter { AISecurityFilter.isSensitiveFile(path: $0.path) }.count : 0
+        let visibleFiles = redactSecrets ? targetFiles.filter { !AISecurityFilter.isSensitiveFile(path: $0.path) } : targetFiles
+
         let scopeLabel = useStaged ? "已暂存改动" : "工作区改动（未暂存）"
-        let fileList = targetFiles.prefix(120).map { file -> String in
+        let fileList = visibleFiles.prefix(120).map { file -> String in
             var statText = ""
             if let adds = file.additions, let dels = file.deletions, (adds > 0 || dels > 0) {
                 statText = " (+\(adds)/-\(dels))"
@@ -707,11 +808,14 @@ actor GitRepository {
             }
             return "[\(file.kind.description)] \(file.path)\(statText)"
         }.joined(separator: "\n")
-        let overflowNote = targetFiles.count > 120 ? "\n… 另有 \(targetFiles.count - 120) 个文件" : ""
+        var overflowNote = visibleFiles.count > 120 ? "\n… 另有 \(visibleFiles.count - 120) 个文件" : ""
+        if sensitiveSkippedCount > 0 {
+            overflowNote += "\n（已自动跳过 \(sensitiveSkippedCount) 个敏感配置文件/密钥文件，不发送其内容）"
+        }
         sections.append("### \(scopeLabel) 全量文件清单（共 \(targetFiles.count) 个）：\n\(fileList)\(overflowNote)")
 
-        // 3. 过滤噪音文件并按文件均分 Diff 预算（总预算 22,000 字符）
-        let trackedFiles = targetFiles
+        // 3. 过滤噪音文件与敏感文件并按文件均分 Diff 预算（总预算 22,000 字符）
+        let trackedFiles = visibleFiles
             .filter { $0.kind != .untracked }
             .filter { file in
                 let name = file.fileName
@@ -726,26 +830,63 @@ actor GitRepository {
             let totalDiffBudget = 22_000
             let filesToInspect = Array(trackedFiles.prefix(40))
             let perFileFairShare = max(700, totalDiffBudget / max(filesToInspect.count, 1))
+            let runnerRef = self.runner
+            let repoRoot = self.rootURL
+
+            // P1-3: 使用 4 路受限并发采集逐文件 Diff，避免 40 次串行子进程阻塞 AI 摘要生成
+            var collectedDiffs: [Int: String] = [:]
+            await withTaskGroup(of: (Int, String?).self) { group in
+                let maxConcurrency = 4
+                var nextIdx = 0
+
+                func enqueue(_ index: Int) {
+                    let file = filesToInspect[index]
+                    group.addTask {
+                        var diffArgs = ["diff", "--no-ext-diff", "--no-color", "--unified=2", "-M"]
+                        if useStaged { diffArgs.append("--cached") }
+                        diffArgs.append("--")
+                        diffArgs.append(file.path)
+                        guard let res = try? await runnerRef.run(
+                            diffArgs,
+                            in: repoRoot,
+                            allowFailure: true,
+                            maxStdoutBytes: 512 * 1024
+                        ) else {
+                            return (index, nil)
+                        }
+                        let raw = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (index, raw.isEmpty ? nil : raw)
+                    }
+                }
+
+                while nextIdx < min(maxConcurrency, filesToInspect.count) {
+                    enqueue(nextIdx)
+                    nextIdx += 1
+                }
+                for await (idx, raw) in group {
+                    if let raw {
+                        collectedDiffs[idx] = raw
+                    }
+                    if nextIdx < filesToInspect.count {
+                        enqueue(nextIdx)
+                        nextIdx += 1
+                    }
+                }
+            }
+
             var remainingBudget = totalDiffBudget
             var diffChunks: [String] = []
-
-            for file in filesToInspect where remainingBudget > 250 {
-                var diffArgs = ["diff", "--no-ext-diff", "--no-color", "--unified=2", "-M"]
-                if useStaged { diffArgs.append("--cached") }
-                diffArgs.append("--")
-                diffArgs.append(file.path)
-
-                guard let res = try? await runner.run(diffArgs, in: rootURL, allowFailure: true) else { continue }
-                let raw = res.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !raw.isEmpty else { continue }
+            for idx in 0..<filesToInspect.count where remainingBudget > 250 {
+                guard let raw = collectedDiffs[idx] else { continue }
+                let processed = redactSecrets ? AISecurityFilter.redactSecrets(in: raw) : raw
 
                 // 若单文件很小则全量保留，多余预算留给后续大文件
                 let allowed = min(remainingBudget, max(perFileFairShare, 2_400))
                 let snippet: String
-                if raw.count <= allowed {
-                    snippet = raw
+                if processed.count <= allowed {
+                    snippet = processed
                 } else {
-                    snippet = Self.smartTruncateFileDiff(raw, maxChars: allowed)
+                    snippet = Self.smartTruncateFileDiff(processed, maxChars: allowed)
                 }
                 diffChunks.append(snippet)
                 remainingBudget -= snippet.count
@@ -757,7 +898,7 @@ actor GitRepository {
         }
 
         // 4. 未跟踪新增文本文件：扩展至最多 12 个、每文件独立配额（总计 4,800 字符）
-        let untrackedFiles = targetFiles.filter { $0.kind == .untracked && !ignoredNames.contains($0.fileName) }.prefix(12)
+        let untrackedFiles = visibleFiles.filter { $0.kind == .untracked && !ignoredNames.contains($0.fileName) }.prefix(12)
         var untrackedBudget = 4_800
         let perUntrackedShare = max(450, untrackedBudget / max(untrackedFiles.count, 1))
         for file in untrackedFiles where untrackedBudget > 200 {
@@ -765,7 +906,8 @@ actor GitRepository {
             if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
                !data.prefix(2048).contains(0) {
                 let takeLimit = min(untrackedBudget, max(perUntrackedShare, 900))
-                let text = String(decoding: data.prefix(takeLimit * 2), as: UTF8.self)
+                let rawText = String(decoding: data.prefix(takeLimit * 2), as: UTF8.self)
+                let text = redactSecrets ? AISecurityFilter.redactSecrets(in: rawText) : rawText
                 let clipped = text.count > takeLimit ? String(text.prefix(takeLimit)) + "\n…（新增文件其余内容省略）" : text
                 sections.append("### 新增文件 \(file.path) 内容片段：\n\(clipped)")
                 untrackedBudget -= clipped.count
@@ -773,6 +915,10 @@ actor GitRepository {
         }
 
         return sections.joined(separator: "\n\n")
+    }
+
+    func hasRepositoryCommitRulesFile() -> Bool {
+        readRepositoryCommitRules() != nil
     }
 
     /// 裁剪单个大文件的 Diff 时，尽量保留前部核心变更与后部所有 `@@` 函数上下文头，避免遗漏模块结构。
@@ -872,42 +1018,51 @@ actor GitRepository {
     func checkout(branch: BranchInfo) async throws {
         if branch.isRemote {
             // Strip remote prefix (e.g. origin/feature -> feature)
-            let localName = branch.name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? branch.name
-            let res = try await runner.run(["checkout", localName], in: rootURL, allowFailure: true)
+            let rawLocal = branch.name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? branch.name
+            let localName = try Self.validateRefName(rawLocal)
+            let remoteRef = try Self.validateRefName(branch.name)
+            let res = try await runner.run(["checkout", localName, "--"], in: rootURL, allowFailure: true)
             if res.exitCode != 0 {
-                _ = try await runner.run(["checkout", "-b", localName, "--track", branch.name], in: rootURL)
+                _ = try await runner.run(["checkout", "-b", localName, "--track", remoteRef, "--"], in: rootURL)
             }
         } else {
-            _ = try await runner.run(["checkout", branch.name], in: rootURL)
+            let safeName = try Self.validateRefName(branch.name)
+            _ = try await runner.run(["checkout", safeName, "--"], in: rootURL)
         }
         invalidateDiffCache()
     }
 
     func checkoutCommit(hash: String) async throws {
-        _ = try await runner.run(["checkout", hash], in: rootURL)
+        let safeHash = try Self.validateCommitish(hash)
+        _ = try await runner.run(["checkout", "--detach", safeHash], in: rootURL)
         invalidateDiffCache()
     }
 
     func createBranch(name: String, startPoint: String? = nil, checkout: Bool = true) async throws {
-        var args = checkout ? ["checkout", "-b", name] : ["branch", name]
-        if let startPoint, !startPoint.isEmpty {
-            args.append(startPoint)
+        let safeName = try Self.validateRefName(name)
+        var args = checkout ? ["checkout", "-b", safeName] : ["branch", safeName]
+        if let startPoint, !startPoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let safeStart = try Self.validateCommitish(startPoint)
+            args.append(safeStart)
         }
         _ = try await runner.run(args, in: rootURL)
         invalidateDiffCache()
     }
 
     func deleteBranch(name: String, force: Bool = false) async throws {
-        _ = try await runner.run(["branch", force ? "-D" : "-d", name], in: rootURL)
+        let safeName = try Self.validateRefName(name)
+        _ = try await runner.run(["branch", force ? "-D" : "-d", "--", safeName], in: rootURL)
     }
 
     func merge(branchName: String) async throws {
-        _ = try await runner.run(["merge", branchName], in: rootURL)
+        let safeName = try Self.validateRefName(branchName)
+        _ = try await runner.run(["merge", safeName], in: rootURL)
         invalidateDiffCache()
     }
 
     func rebase(onto branchName: String) async throws {
-        _ = try await runner.run(["rebase", branchName], in: rootURL)
+        let safeName = try Self.validateRefName(branchName)
+        _ = try await runner.run(["rebase", safeName], in: rootURL)
         invalidateDiffCache()
     }
 
@@ -918,17 +1073,18 @@ actor GitRepository {
             try await pull(strategy: .ffOnly)
             return
         }
+        let safeBranchName = try Self.validateRefName(branch.name)
         let remoteName: String
         let remoteBranch: String
         if let upstream = branch.upstream,
            let slashIdx = upstream.firstIndex(of: "/") {
-            remoteName = String(upstream[..<slashIdx])
-            remoteBranch = String(upstream[upstream.index(after: slashIdx)...])
+            remoteName = try Self.validateRemoteName(String(upstream[..<slashIdx]))
+            remoteBranch = try Self.validateRefName(String(upstream[upstream.index(after: slashIdx)...]))
         } else {
             remoteName = "origin"
-            remoteBranch = branch.name
+            remoteBranch = safeBranchName
         }
-        _ = try await runner.run(["fetch", remoteName, "\(remoteBranch):\(branch.name)"], in: rootURL)
+        _ = try await runner.run(["fetch", remoteName, "\(remoteBranch):\(safeBranchName)"], in: rootURL)
         invalidateDiffCache()
     }
 
@@ -988,53 +1144,69 @@ actor GitRepository {
             }
         }
 
+        let safeSourceName = try Self.validateRefName(effectiveSource.name)
+        let safeTargetName = try Self.validateRefName(effectiveTarget.name)
+        let safeOriginalName: String? = try originalBranchName.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : try Self.validateRefName(trimmed)
+        }
+
         let switchedToTarget = !effectiveTarget.isCurrent
         if switchedToTarget {
-            onProgress?("正在切换到目标分支 \(effectiveTarget.name)…")
-            _ = try await runner.run(["checkout", effectiveTarget.name], in: rootURL)
+            onProgress?("正在切换到目标分支 \(safeTargetName)…")
+            _ = try await runner.run(["checkout", safeTargetName, "--"], in: rootURL)
         }
 
         func restoreOriginalBranchIfSafe() async {
             guard returnToOriginalBranch,
                   switchedToTarget,
-                  let orig = originalBranchName,
-                  !orig.isEmpty,
-                  orig != effectiveTarget.name else { return }
+                  let orig = safeOriginalName,
+                  orig != safeTargetName else { return }
             // 若当前处于合并冲突态，必须保留在目标分支让冲突解决器处理
             if let gitDir = GitRunner.resolveGitDir(for: rootURL),
                FileManager.default.fileExists(atPath: gitDir.appendingPathComponent("MERGE_HEAD").path) {
                 return
             }
-            _ = try? await runner.run(["checkout", orig], in: rootURL, allowFailure: true)
+            _ = try? await runner.run(["checkout", orig, "--"], in: rootURL, allowFailure: true)
         }
 
         do {
             if updateTargetFirst && !switchedToTarget && effectiveTarget.upstream != nil && effectiveTarget.behind > 0 {
-                onProgress?("正在快进更新 \(effectiveTarget.name)…")
+                onProgress?("正在快进更新 \(safeTargetName)…")
                 try await pull(strategy: .ffOnly)
             }
 
             // 执行合并；若冲突会直接抛出错误并停留在目标分支供冲突解决器处理
-            onProgress?("正在将 \(effectiveSource.name) 并入 \(effectiveTarget.name)…")
-            _ = try await runner.run(["merge", "--no-edit", effectiveSource.name], in: rootURL)
+            onProgress?("正在将 \(safeSourceName) 并入 \(safeTargetName)…")
+            _ = try await runner.run(["merge", "--no-edit", safeSourceName], in: rootURL)
 
             var summary = updateTargetFirst
-                ? "已更新并将 \(effectiveSource.name) 并入 \(effectiveTarget.name)"
-                : "已将 \(effectiveSource.name) 并入 \(effectiveTarget.name)"
+                ? "已更新并将 \(safeSourceName) 并入 \(safeTargetName)"
+                : "已将 \(safeSourceName) 并入 \(safeTargetName)"
 
             if pushTargetAfter {
-                onProgress?("正在推送 \(effectiveTarget.name) 到远程…")
-                try await push(branchName: effectiveTarget.name, hasUpstream: effectiveTarget.upstream != nil, forceWithLease: false)
-                summary += "并已推送"
+                onProgress?("正在推送 \(safeTargetName) 到远程…")
+                do {
+                    try await push(branchName: safeTargetName, hasUpstream: effectiveTarget.upstream != nil, forceWithLease: false)
+                    summary += "并已推送"
+                } catch let pushError {
+                    // P1-5: 合并已在本地成功，推送失败时按原计划切回并明确告知用户本地已合并
+                    await restoreOriginalBranchIfSafe()
+                    invalidateDiffCache()
+                    throw GitError.commandFailed(
+                        command: "push",
+                        exitCode: 1,
+                        stderr: "本地已成功将 \(safeSourceName) 并入 \(safeTargetName)，但推送到远程失败：\(pushError.localizedDescription)"
+                    )
+                }
             }
 
             if returnToOriginalBranch,
                switchedToTarget,
-               let orig = originalBranchName,
-               !orig.isEmpty,
-               orig != effectiveTarget.name {
+               let orig = safeOriginalName,
+               orig != safeTargetName {
                 onProgress?("正在切回原分支 \(orig)…")
-                _ = try await runner.run(["checkout", orig], in: rootURL)
+                _ = try await runner.run(["checkout", orig, "--"], in: rootURL)
                 summary += "（已切回 \(orig)）"
             }
 
@@ -1147,27 +1319,30 @@ actor GitRepository {
         var args = ["worktree", "add"]
         switch mode {
         case .newBranch(let name, let startPoint):
-            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            args.append(contentsOf: ["-b", cleanName, cleanDest.path])
+            let cleanName = try Self.validateRefName(name)
+            args.append(contentsOf: ["-b", cleanName, "--", cleanDest.path])
             if let startPoint, !startPoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                args.append(startPoint.trimmingCharacters(in: .whitespacesAndNewlines))
+                let cleanStart = try Self.validateCommitish(startPoint)
+                args.append(cleanStart)
             }
         case .existingLocalBranch(let name):
-            args.append(contentsOf: [cleanDest.path, name])
+            let cleanName = try Self.validateRefName(name)
+            args.append(contentsOf: ["--", cleanDest.path, cleanName])
         case .existingRemoteBranch(let remoteBranch, let localName):
-            let cleanLocal = localName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanLocal = try Self.validateRefName(localName)
+            let cleanRemote = try Self.validateRefName(remoteBranch)
             // Check if local branch already exists
             let existsRes = try? await runner.run(["show-ref", "--verify", "--quiet", "refs/heads/\(cleanLocal)"], in: rootURL, allowFailure: true)
             if existsRes?.exitCode == 0 {
-                args.append(contentsOf: [cleanDest.path, cleanLocal])
+                args.append(contentsOf: ["--", cleanDest.path, cleanLocal])
             } else {
-                args.append(contentsOf: ["--track", "-b", cleanLocal, cleanDest.path, remoteBranch])
+                args.append(contentsOf: ["--track", "-b", cleanLocal, "--", cleanDest.path, cleanRemote])
             }
         case .detached(let commitish):
             let cleanRef = commitish.trimmingCharacters(in: .whitespacesAndNewlines)
-            args.append(contentsOf: ["--detach", cleanDest.path])
+            args.append(contentsOf: ["--detach", "--", cleanDest.path])
             if !cleanRef.isEmpty {
-                args.append(cleanRef)
+                args.append(try Self.validateCommitish(cleanRef))
             }
         }
 
@@ -1175,32 +1350,36 @@ actor GitRepository {
     }
 
     func removeWorktree(path: String, force: Bool = false) async throws {
+        let safePath = URL(fileURLWithPath: path).standardizedFileURL.path
         var args = ["worktree", "remove"]
         if force {
             args.append("--force")
         }
-        args.append(path)
+        args.append(contentsOf: ["--", safePath])
         _ = try await runner.run(args, in: rootURL)
     }
 
     func lockWorktree(path: String, reason: String? = nil) async throws {
+        let safePath = URL(fileURLWithPath: path).standardizedFileURL.path
         var args = ["worktree", "lock"]
         if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             args.append(contentsOf: ["--reason", reason.trimmingCharacters(in: .whitespacesAndNewlines)])
         }
-        args.append(path)
+        args.append(contentsOf: ["--", safePath])
         _ = try await runner.run(args, in: rootURL)
     }
 
     func unlockWorktree(path: String) async throws {
-        _ = try await runner.run(["worktree", "unlock", path], in: rootURL)
+        let safePath = URL(fileURLWithPath: path).standardizedFileURL.path
+        _ = try await runner.run(["worktree", "unlock", "--", safePath], in: rootURL)
     }
 
     func moveWorktree(from oldPath: String, to newPath: String) async throws {
+        let safeOldPath = URL(fileURLWithPath: oldPath).standardizedFileURL.path
         let newURL = URL(fileURLWithPath: newPath).standardizedFileURL
         let parent = newURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        _ = try await runner.run(["worktree", "move", oldPath, newURL.path], in: rootURL)
+        _ = try await runner.run(["worktree", "move", "--", safeOldPath, newURL.path], in: rootURL)
     }
 
     func pruneWorktrees() async throws {
@@ -1283,7 +1462,8 @@ actor GitRepository {
             args.append("--force-with-lease")
         }
         if !hasUpstream {
-            args.append(contentsOf: ["-u", "origin", branchName])
+            let safeBranch = try Self.validateRefName(branchName)
+            args.append(contentsOf: ["-u", "origin", safeBranch])
         }
         _ = try await runner.run(args, in: rootURL)
     }
@@ -1295,16 +1475,17 @@ actor GitRepository {
             try await push(branchName: branch.name, hasUpstream: branch.upstream != nil, forceWithLease: forceWithLease)
             return
         }
+        let safeBranch = try Self.validateRefName(branch.name)
         var args = ["push"]
         if forceWithLease {
             args.append("--force-with-lease")
         }
         if let upstream = branch.upstream, let slashIdx = upstream.firstIndex(of: "/") {
-            let remoteName = String(upstream[..<slashIdx])
-            let remoteBranch = String(upstream[upstream.index(after: slashIdx)...])
-            args.append(contentsOf: [remoteName, "\(branch.name):\(remoteBranch)"])
+            let remoteName = try Self.validateRemoteName(String(upstream[..<slashIdx]))
+            let remoteBranch = try Self.validateRefName(String(upstream[upstream.index(after: slashIdx)...]))
+            args.append(contentsOf: [remoteName, "\(safeBranch):\(remoteBranch)"])
         } else {
-            args.append(contentsOf: ["-u", "origin", branch.name])
+            args.append(contentsOf: ["-u", "origin", safeBranch])
         }
         _ = try await runner.run(args, in: rootURL)
     }
@@ -1331,6 +1512,11 @@ actor GitRepository {
         let side = useOurs ? "--ours" : "--theirs"
         _ = try await runner.run(["checkout", side, "--", path], in: rootURL)
         _ = try await runner.run(["add", "--", path], in: rootURL)
+        invalidateDiffCache()
+    }
+
+    func removeConflictedFile(path: String) async throws {
+        _ = try await runner.run(["rm", "-f", "--", path], in: rootURL)
         invalidateDiffCache()
     }
 
@@ -1399,13 +1585,14 @@ actor GitRepository {
     }
 
     func createTag(name: String, target: String, message: String, pushToOrigin: Bool) async throws {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = try Self.validateRefName(name)
+        let safeTarget = try Self.validateCommitish(target)
         let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
         var args = ["tag"]
         if !cleanMsg.isEmpty {
-            args.append(contentsOf: ["-a", cleanName, "-m", cleanMsg, target])
+            args.append(contentsOf: ["-a", "-m", cleanMsg, "--", cleanName, safeTarget])
         } else {
-            args.append(contentsOf: [cleanName, target])
+            args.append(contentsOf: ["--", cleanName, safeTarget])
         }
         _ = try await runner.run(args, in: rootURL)
         if pushToOrigin {
@@ -1414,11 +1601,13 @@ actor GitRepository {
     }
 
     func pushTag(name: String) async throws {
-        _ = try await runner.run(["push", "origin", "refs/tags/\(name)"], in: rootURL)
+        let safeName = try Self.validateRefName(name)
+        _ = try await runner.run(["push", "origin", "refs/tags/\(safeName)"], in: rootURL)
     }
 
     func deleteTag(name: String) async throws {
-        _ = try await runner.run(["tag", "-d", name], in: rootURL)
+        let safeName = try Self.validateRefName(name)
+        _ = try await runner.run(["tag", "-d", "--", safeName], in: rootURL)
     }
 
     // MARK: - .gitignore Helper
@@ -1484,17 +1673,20 @@ actor GitRepository {
     }
 
     func stashPop(ref: String) async throws {
-        _ = try await runner.run(["stash", "pop", ref], in: rootURL)
+        let safeRef = try Self.validateCommitish(ref)
+        _ = try await runner.run(["stash", "pop", safeRef], in: rootURL)
         invalidateDiffCache()
     }
 
     func stashApply(ref: String) async throws {
-        _ = try await runner.run(["stash", "apply", ref], in: rootURL)
+        let safeRef = try Self.validateCommitish(ref)
+        _ = try await runner.run(["stash", "apply", safeRef], in: rootURL)
         invalidateDiffCache()
     }
 
     func stashDrop(ref: String) async throws {
-        _ = try await runner.run(["stash", "drop", ref], in: rootURL)
+        let safeRef = try Self.validateCommitish(ref)
+        _ = try await runner.run(["stash", "drop", safeRef], in: rootURL)
     }
 
     func loadStashFiles(ref: String) async throws -> [CommitFileChange] {
@@ -1560,7 +1752,21 @@ actor GitRepository {
             args.append("-w")
         }
         args.append(contentsOf: [ref, "--", file.path])
-        let res = try await runner.run(args, in: rootURL, allowFailure: true)
+        let res = try await runner.run(args, in: rootURL, allowFailure: true, maxStdoutBytes: 4 * 1024 * 1024)
+        if res.stdoutTruncated {
+            return DiffFile(
+                path: file.path,
+                oldPath: file.oldPath,
+                isStaged: false,
+                isBinary: false,
+                isTooLarge: true,
+                totalAdditions: file.additions,
+                totalDeletions: file.deletions,
+                headerLines: [],
+                hunks: [],
+                fileExtension: (file.path as NSString).pathExtension.lowercased()
+            )
+        }
         return DiffParser.parse(
             rawDiff: res.stdoutString,
             path: file.path,
@@ -1572,17 +1778,20 @@ actor GitRepository {
     // MARK: - Commit Actions
 
     func cherryPick(hash: String) async throws {
-        _ = try await runner.run(["cherry-pick", hash], in: rootURL)
+        let safeHash = try Self.validateCommitish(hash)
+        _ = try await runner.run(["cherry-pick", safeHash], in: rootURL)
         invalidateDiffCache()
     }
 
     func revert(hash: String) async throws {
-        _ = try await runner.run(["revert", "--no-edit", hash], in: rootURL)
+        let safeHash = try Self.validateCommitish(hash)
+        _ = try await runner.run(["revert", "--no-edit", safeHash], in: rootURL)
         invalidateDiffCache()
     }
 
     func reset(to hash: String, mode: ResetMode) async throws {
-        _ = try await runner.run(["reset", mode.gitFlag, hash], in: rootURL)
+        let safeHash = try Self.validateCommitish(hash)
+        _ = try await runner.run(["reset", mode.gitFlag, safeHash], in: rootURL)
         invalidateDiffCache()
     }
 
@@ -1591,10 +1800,14 @@ actor GitRepository {
     }
 
     static func cloneRepository(from remoteURL: String, into destinationURL: URL) async throws {
+        let cleanRemote = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanRemote.isEmpty, !cleanRemote.hasPrefix("-") else {
+            throw GitError.invalidReference(remoteURL)
+        }
         let parent = destinationURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         _ = try await GitRunner.shared.run(
-            ["clone", "--", remoteURL.trimmingCharacters(in: .whitespacesAndNewlines), destinationURL.path],
+            ["clone", "--", cleanRemote, destinationURL.path],
             in: parent
         )
     }

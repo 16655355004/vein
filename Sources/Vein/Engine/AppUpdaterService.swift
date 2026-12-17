@@ -418,10 +418,15 @@ final class AppUpdaterService: ObservableObject {
                 STAGE_DIR="$5"
 
                 i=0
-                while kill -0 "$OLD_PID" 2>/dev/null && [ $i -lt 50 ]; do
+                while kill -0 "$OLD_PID" 2>/dev/null && [ $i -lt 75 ]; do
                     sleep 0.2
                     i=$((i + 1))
                 done
+
+                # P1-6: 若旧进程在 15 秒后仍未退出，坚决中止覆盖避免损坏正在运行的应用包
+                if kill -0 "$OLD_PID" 2>/dev/null; then
+                    exit 1
+                fi
 
                 if [ -d "$TARGET_APP" ]; then
                     mv "$TARGET_APP" "$BACKUP_APP"
@@ -753,6 +758,22 @@ private final class VeinDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
         self.destinationZipURL = destinationZipURL
         self.onProgress = onProgress
         self.onFinish = onFinish
+    }
+
+    // P1-6: 校验每一次 HTTP 302 重定向目标域名，阻断非 GitHub 白名单域名
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let targetURL = request.url, AppUpdaterService.isTrustedGitHubReleaseURL(targetURL) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+            task.cancel()
+        }
     }
 
     func urlSession(

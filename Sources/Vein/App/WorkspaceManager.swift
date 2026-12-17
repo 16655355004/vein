@@ -210,6 +210,7 @@ final class WorkspaceManager: ObservableObject {
             return GitRunner.canonicalPath(for: path) == targetCanonical
         }) {
             activeTabID = existing.id
+            existing.handleTabBecameActive()
             recordRecentRepo(at: root)
             persistOpenTabs()
             return
@@ -297,6 +298,7 @@ final class WorkspaceManager: ObservableObject {
 
     func selectTab(_ tab: AppState) {
         activeTabID = tab.id
+        tab.handleTabBecameActive()
         persistOpenTabs()
     }
 
@@ -305,6 +307,7 @@ final class WorkspaceManager: ObservableObject {
               let idx = tabs.firstIndex(where: { $0.id == activeTabID }) else { return }
         let nextIdx = (idx + offset + tabs.count) % tabs.count
         activeTabID = tabs[nextIdx].id
+        tabs[nextIdx].handleTabBecameActive()
         persistOpenTabs()
     }
 
@@ -322,6 +325,7 @@ final class WorkspaceManager: ObservableObject {
             if activeTabID == tab.id {
                 let nextIdx = min(idx, tabs.count - 1)
                 activeTabID = tabs[nextIdx].id
+                tabs[nextIdx].handleTabBecameActive()
             }
         }
         persistOpenTabs()

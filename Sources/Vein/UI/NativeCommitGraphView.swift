@@ -86,6 +86,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
         private var lastFingerprint: Int = 0
         private var lastHandledScrollRequestID: Int = 0
         private var contextCommit: CommitSummary?
+        private var isSyncingSelection = false
 
         init(parent: NativeCommitGraphView) {
             self.parent = parent
@@ -122,8 +123,39 @@ struct NativeCommitGraphView: NSViewRepresentable {
                 }
             }
 
+            // P1-2: 同步 NSTableView 选中行以原生支持 ↑/↓ 方向键导航
+            if let hash = selectedHash, let idx = rows.firstIndex(where: { $0.commit.hash == hash }) {
+                if tableView.selectedRow != idx {
+                    isSyncingSelection = true
+                    tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                    isSyncingSelection = false
+                }
+            } else if tableView.selectedRow != -1 {
+                isSyncingSelection = true
+                tableView.deselectAll(nil)
+                isSyncingSelection = false
+            }
+
             if shouldScroll, let targetHash = selectedHash {
                 scrollToCommit(hash: targetHash)
+            }
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !isSyncingSelection, let tableView else { return }
+            let row = tableView.selectedRow
+            guard row >= 0 && row < rows.count else { return }
+            let commit = rows[row].commit
+            if commit.hash != selectedHash {
+                selectedHash = commit.hash
+                parent.onSelect(commit)
+                let visible = tableView.rows(in: tableView.visibleRect)
+                if visible.length > 0 {
+                    tableView.reloadData(
+                        forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+                        columnIndexes: IndexSet(integer: 0)
+                    )
+                }
             }
         }
 
@@ -167,7 +199,11 @@ struct NativeCommitGraphView: NSViewRepresentable {
                 layout: layout,
                 isSelected: layout.commit.hash == selectedHash,
                 fontScale: fontScale,
-                onClick: { [weak self] in
+                onClick: { [weak self, weak tableView] in
+                    if let tableView {
+                        tableView.window?.makeFirstResponder(tableView)
+                        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    }
                     self?.parent.onSelect(layout.commit)
                 }
             )

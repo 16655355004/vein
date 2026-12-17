@@ -91,6 +91,20 @@ enum ConflictParser {
         )
     }
 
+    /// 将当前 ConflictDocument 完整还原为文本（用于解决前压入撤销栈）。
+    static func serialize(_ document: ConflictDocument) -> String {
+        var outputLines: [String] = []
+        for segment in document.segments {
+            switch segment {
+            case .normal(let lines):
+                outputLines.append(contentsOf: lines)
+            case .conflict(let block):
+                outputLines.append(contentsOf: reconstructConflictLines(for: block))
+            }
+        }
+        return joinLines(outputLines, lineEnding: document.lineEnding, trailingNewline: document.trailingNewline)
+    }
+
     /// 解决单个冲突块，返回更新后的完整文件内容。
     static func resolve(
         document: ConflictDocument,

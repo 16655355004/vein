@@ -1,17 +1,269 @@
 import SwiftUI
 import AppKit
 
+/// 包装 NativeDiffView，提供轻量级 ⌘F Diff 内搜索栏（匹配计数、上下跳转、Esc 关闭）与复制反馈。
+struct SearchableDiffView: View {
+    let diff: DiffFile
+    let mode: DiffDisplayMode
+    let isInteractive: Bool
+    @Binding var selectedLineIDs: Set<Int>
+    var onStageHunk: ((DiffHunk) -> Void)? = nil
+    var onDiscardHunk: ((DiffHunk) -> Void)? = nil
+    var onApplySelectedLines: ((DiffHunk) -> Void)? = nil
+    var onCopied: ((String) -> Void)? = nil
+
+    @State private var isSearchPresented = false
+    @State private var searchQuery = ""
+    @State private var currentMatchCursor = 0
+    @State private var keyMonitor: Any?
+    @FocusState private var isSearchFieldFocused: Bool
+
+    private var matchingRowIndices: [Int] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        return NativeDiffView.computeMatchingRowIndices(diff: diff, mode: mode, query: q)
+    }
+
+    private var activeMatchRowIndex: Int? {
+        let matches = matchingRowIndices
+        guard !matches.isEmpty else { return nil }
+        let idx = min(max(0, currentMatchCursor), matches.count - 1)
+        return matches[idx]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isSearchPresented {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundColor(VeinTheme.textMuted)
+
+                    TextField("在当前 Diff 中搜索…", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.8))
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .focused($isSearchFieldFocused)
+                        .onSubmit {
+                            stepMatch(by: NSEvent.modifierFlags.contains(.shift) ? -1 : 1)
+                        }
+                        .onExitCommand {
+                            closeSearch()
+                        }
+
+                    let matches = matchingRowIndices
+                    if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(matches.isEmpty ? "0 / 0" : "\(min(currentMatchCursor, max(0, matches.count - 1)) + 1) / \(matches.count)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundColor(matches.isEmpty ? VeinTheme.delText : VeinTheme.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(VeinTheme.elevated)
+                            .clipShape(Capsule())
+                    }
+
+                    Button {
+                        stepMatch(by: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(VeinTheme.textSecondary)
+                            .frame(width: 21, height: 20)
+                            .background(VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(matches.isEmpty)
+                    .help("上一处匹配 (⇧↩)")
+
+                    Button {
+                        stepMatch(by: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(VeinTheme.textSecondary)
+                            .frame(width: 21, height: 20)
+                            .background(VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(matches.isEmpty)
+                    .help("下一处匹配 (↩)")
+
+                    Button {
+                        closeSearch()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(VeinTheme.textMuted)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭搜索 (Esc)")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(VeinTheme.sidebar.opacity(0.92))
+
+                Rectangle()
+                    .fill(VeinTheme.hairline)
+                    .frame(height: 1)
+            }
+
+            NativeDiffView(
+                diff: diff,
+                mode: mode,
+                isInteractive: isInteractive,
+                selectedLineIDs: $selectedLineIDs,
+                searchQuery: isSearchPresented ? searchQuery : "",
+                activeMatchRowIndex: isSearchPresented ? activeMatchRowIndex : nil,
+                onStageHunk: onStageHunk,
+                onDiscardHunk: onDiscardHunk,
+                onApplySelectedLines: onApplySelectedLines,
+                onCopied: onCopied
+            )
+        }
+        .onChange(of: searchQuery) { _, _ in
+            currentMatchCursor = 0
+        }
+        .onChange(of: diff.id) { _, _ in
+            currentMatchCursor = 0
+        }
+        .onAppear {
+            installFindShortcutMonitor()
+        }
+        .onDisappear {
+            removeFindShortcutMonitor()
+        }
+    }
+
+    private func stepMatch(by delta: Int) {
+        let count = matchingRowIndices.count
+        guard count > 0 else { return }
+        currentMatchCursor = (currentMatchCursor + delta + count) % count
+    }
+
+    private func closeSearch() {
+        isSearchPresented = false
+        searchQuery = ""
+        currentMatchCursor = 0
+    }
+
+    private func installFindShortcutMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods == [.command], event.charactersIgnoringModifiers?.lowercased() == "f" {
+                isSearchPresented = true
+                DispatchQueue.main.async {
+                    isSearchFieldFocused = true
+                }
+                return nil
+            }
+            if isSearchPresented, event.keyCode == 53 { // Escape
+                closeSearch()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeFindShortcutMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+}
+
 /// High-performance AppKit NSTableView-backed virtualized Diff Viewer.
-/// Supports both Unified and Split (Side-by-Side) modes, syntax highlighting,
-/// intra-line diff emphasis, per-hunk actions, and interactive line-level selection.
+/// Supports both Unified and Split (Side-by-Side) modes, dynamic horizontal scrolling,
+/// syntax highlighting, intra-line diff emphasis, per-hunk actions, interactive line selection,
+/// context-menu / ⌘C copy, and inline search highlighting.
 struct NativeDiffView: NSViewRepresentable {
     let diff: DiffFile
     let mode: DiffDisplayMode
     let isInteractive: Bool // true in Working Tree Changes, false in read-only Commit Inspector
     @Binding var selectedLineIDs: Set<Int>
-    var onStageHunk: ((DiffHunk) -> Void)?
-    var onDiscardHunk: ((DiffHunk) -> Void)?
-    var onApplySelectedLines: ((DiffHunk) -> Void)?
+    var searchQuery: String = ""
+    var activeMatchRowIndex: Int? = nil
+    var onStageHunk: ((DiffHunk) -> Void)? = nil
+    var onDiscardHunk: ((DiffHunk) -> Void)? = nil
+    var onApplySelectedLines: ((DiffHunk) -> Void)? = nil
+    var onCopied: ((String) -> Void)? = nil
+
+    static func buildFlatRows(diff: DiffFile, mode: DiffDisplayMode) -> [FlatRow] {
+        var built: [FlatRow] = []
+        for (hIdx, hunk) in diff.hunks.enumerated() {
+            built.append(.hunkHeader(hunk: hunk, isFirst: hIdx == 0))
+            if mode == .unified {
+                for line in hunk.lines {
+                    built.append(.unifiedLine(line: line, hunk: hunk))
+                }
+            } else {
+                built.append(contentsOf: pairLinesForSplit(hunk: hunk))
+            }
+        }
+        return built
+    }
+
+    static func computeMatchingRowIndices(diff: DiffFile, mode: DiffDisplayMode, query: String) -> [Int] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        let rows = buildFlatRows(diff: diff, mode: mode)
+        var indices: [Int] = []
+        for (idx, row) in rows.enumerated() {
+            switch row {
+            case .hunkHeader:
+                break
+            case .unifiedLine(let line, _):
+                if line.text.localizedCaseInsensitiveContains(needle) {
+                    indices.append(idx)
+                }
+            case .splitPair(let left, let right, _):
+                let leftMatch = left?.text.localizedCaseInsensitiveContains(needle) ?? false
+                let rightMatch = right?.text.localizedCaseInsensitiveContains(needle) ?? false
+                if leftMatch || rightMatch {
+                    indices.append(idx)
+                }
+            }
+        }
+        return indices
+    }
+
+    private static func pairLinesForSplit(hunk: DiffHunk) -> [FlatRow] {
+        var out: [FlatRow] = []
+        let lines = hunk.lines
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.kind == .context || line.kind == .noNewline {
+                out.append(.splitPair(left: line, right: line, hunk: hunk))
+                i += 1
+            } else if line.kind == .deletion {
+                var dels: [DiffLine] = []
+                while i < lines.count && lines[i].kind == .deletion {
+                    dels.append(lines[i])
+                    i += 1
+                }
+                var adds: [DiffLine] = []
+                while i < lines.count && lines[i].kind == .addition {
+                    adds.append(lines[i])
+                    i += 1
+                }
+                let maxCount = max(dels.count, adds.count)
+                for k in 0..<maxCount {
+                    let l = k < dels.count ? dels[k] : nil
+                    let r = k < adds.count ? adds[k] : nil
+                    out.append(.splitPair(left: l, right: r, hunk: hunk))
+                }
+            } else if line.kind == .addition {
+                out.append(.splitPair(left: nil, right: line, hunk: hunk))
+                i += 1
+            }
+        }
+        return out
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -25,8 +277,9 @@ struct NativeDiffView: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
         scrollView.backgroundColor = VeinTheme.nsCanvas
+        scrollView.contentView.postsFrameChangedNotifications = true
 
-        let tableView = NSTableView()
+        let tableView = DiffTableView()
         tableView.headerView = nil
         tableView.intercellSpacing = NSSize(width: 0, height: 0)
         tableView.selectionHighlightStyle = .none
@@ -34,18 +287,27 @@ struct NativeDiffView: NSViewRepresentable {
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.style = .plain
         tableView.rowSizeStyle = .custom
+        tableView.onCopyShortcut = { [weak coordinator = context.coordinator] in
+            coordinator?.copySelectionOrFocusedLine()
+        }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diffCol"))
-        column.resizingMask = .autoresizingMask
+        column.resizingMask = []
         tableView.addTableColumn(column)
-        tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        // P0-4: 关闭强制锁定可视宽度，允许超长代码行平滑横向滚动
+        tableView.columnAutoresizingStyle = .noColumnAutoresizing
 
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
 
+        let menu = NSMenu()
+        menu.delegate = context.coordinator
+        tableView.menu = menu
+
         scrollView.documentView = tableView
         context.coordinator.tableView = tableView
         context.coordinator.scrollView = scrollView
+        context.coordinator.installFrameObserver(on: scrollView.contentView)
         context.coordinator.applyFontScale(context.environment.veinFontScale)
         context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
 
@@ -63,12 +325,25 @@ struct NativeDiffView: NSViewRepresentable {
                               context.coordinator.lastMode != mode ||
                               context.coordinator.lastIsInteractive != isInteractive
 
+        let searchChanged = context.coordinator.lastSearchQuery != searchQuery ||
+                            context.coordinator.lastActiveMatchRowIndex != activeMatchRowIndex
+
         if needsFullReload {
+            context.coordinator.lastSearchQuery = searchQuery
+            context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
             context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
         } else if fontScaleChanged {
+            context.coordinator.lastSearchQuery = searchQuery
+            context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
             context.coordinator.reloadForFontChange()
-        } else if context.coordinator.lastSelectedIDs != selectedLineIDs {
+        } else if context.coordinator.lastSelectedIDs != selectedLineIDs || searchChanged {
+            let matchRowChanged = context.coordinator.lastActiveMatchRowIndex != activeMatchRowIndex
+            context.coordinator.lastSearchQuery = searchQuery
+            context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
             context.coordinator.updateSelectionState(selectedLineIDs)
+            if matchRowChanged, let targetRow = activeMatchRowIndex {
+                context.coordinator.scrollToRow(targetRow)
+            }
         }
     }
 
@@ -82,7 +357,7 @@ struct NativeDiffView: NSViewRepresentable {
 
     // MARK: - Coordinator
 
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var parent: NativeDiffView
         weak var tableView: NSTableView?
         weak var scrollView: NSScrollView?
@@ -93,8 +368,15 @@ struct NativeDiffView: NSViewRepresentable {
         var lastMode: DiffDisplayMode = .unified
         var lastIsInteractive: Bool = false
         var lastSelectedIDs: Set<Int> = []
+        var lastSearchQuery: String = ""
+        var lastActiveMatchRowIndex: Int? = nil
+
         private var lastClickedLineID: Int?
         private var lastClickedHunkID: Int?
+        private var lastFocusedRowIndex: Int?
+        private var contextRowIndex: Int = -1
+        private var requiredContentWidth: CGFloat = 0
+        private var frameObserver: NSObjectProtocol?
 
         private var language: SyntaxHighlighter.Language = .plain
         private var fontScale: CGFloat = 1.0
@@ -104,6 +386,25 @@ struct NativeDiffView: NSViewRepresentable {
 
         init(parent: NativeDiffView) {
             self.parent = parent
+        }
+
+        deinit {
+            if let obs = frameObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        func installFrameObserver(on clipView: NSClipView) {
+            if let obs = frameObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: clipView,
+                queue: .main
+            ) { [weak self] _ in
+                self?.updateColumnWidth()
+            }
         }
 
         @discardableResult
@@ -119,6 +420,8 @@ struct NativeDiffView: NSViewRepresentable {
         func reloadForFontChange() {
             guard let tableView else { return }
             let savedOrigin = scrollView?.contentView.bounds.origin ?? .zero
+            recomputeRequiredContentWidth()
+            updateColumnWidth()
             tableView.reloadData()
             scrollView?.contentView.scroll(to: savedOrigin)
             scrollView?.reflectScrolledClipView(scrollView!.contentView)
@@ -132,24 +435,76 @@ struct NativeDiffView: NSViewRepresentable {
             lastSelectedIDs = selectedIDs
             lastClickedLineID = nil
             lastClickedHunkID = nil
+            lastFocusedRowIndex = nil
             language = SyntaxHighlighter.Language.detect(extension: diff.fileExtension)
 
-            var built: [FlatRow] = []
-            for (hIdx, hunk) in diff.hunks.enumerated() {
-                built.append(.hunkHeader(hunk: hunk, isFirst: hIdx == 0))
-                if mode == .unified {
-                    for line in hunk.lines {
-                        built.append(.unifiedLine(line: line, hunk: hunk))
-                    }
-                } else {
-                    built.append(contentsOf: pairLinesForSplit(hunk: hunk))
-                }
-            }
-
-            self.rows = built
+            self.rows = NativeDiffView.buildFlatRows(diff: diff, mode: mode)
+            recomputeRequiredContentWidth()
+            updateColumnWidth()
             tableView?.reloadData()
-            if !built.isEmpty {
+            if !rows.isEmpty {
                 tableView?.scrollRowToVisible(0)
+            }
+        }
+
+        private func recomputeRequiredContentWidth() {
+            let attrs: [NSAttributedString.Key: Any] = [.font: codeFont]
+            if lastMode == .unified {
+                // 取字符数最长的若干行做精确测量，避免大文件逐行 CoreText 测量开销
+                var candidates: [String] = []
+                var maxCharCount = 0
+                for row in rows {
+                    if case .unifiedLine(let line, _) = row {
+                        let expanded = line.text.replacingOccurrences(of: "\t", with: "    ")
+                        let count = expanded.count
+                        if count >= maxCharCount - 8 && count > 40 {
+                            if count > maxCharCount { maxCharCount = count }
+                            candidates.append(expanded)
+                        }
+                    }
+                }
+                let maxCodeW = candidates.suffix(12).reduce(CGFloat(0)) { acc, str in
+                    max(acc, NSString(string: str).size(withAttributes: attrs).width)
+                }
+                let gutterW = ceil(94 * max(1.0, fontScale))
+                let codeX = gutterW + ceil(24 * max(1.0, fontScale * 0.95))
+                requiredContentWidth = ceil(codeX + maxCodeW + 44)
+            } else {
+                var candidates: [String] = []
+                var maxCharCount = 0
+                for row in rows {
+                    if case .splitPair(let left, let right, _) = row {
+                        for item in [left, right].compactMap({ $0 }) {
+                            let expanded = item.text.replacingOccurrences(of: "\t", with: "    ")
+                            let count = expanded.count
+                            if count >= maxCharCount - 8 && count > 30 {
+                                if count > maxCharCount { maxCharCount = count }
+                                candidates.append(expanded)
+                            }
+                        }
+                    }
+                }
+                let maxHalfCodeW = candidates.suffix(12).reduce(CGFloat(0)) { acc, str in
+                    max(acc, NSString(string: str).size(withAttributes: attrs).width)
+                }
+                let halfGutterW = ceil(46 * max(1.0, fontScale))
+                requiredContentWidth = ceil(2 * (halfGutterW + 10 + maxHalfCodeW + 32))
+            }
+        }
+
+        func updateColumnWidth() {
+            guard let tableView, let scrollView, let col = tableView.tableColumns.first else { return }
+            let viewportW = max(scrollView.contentView.bounds.width, 320)
+            let targetW = max(viewportW, requiredContentWidth)
+            if abs(col.width - targetW) > 1 {
+                col.width = targetW
+                tableView.sizeLastColumnToFit()
+                // sizeLastColumnToFit 在 noColumnAutoresizingStyle 下不会缩小超宽列，确保 frame 同步
+                var frame = tableView.frame
+                if abs(frame.size.width - targetW) > 1 {
+                    frame.size.width = targetW
+                    tableView.frame = frame
+                }
             }
         }
 
@@ -163,38 +518,19 @@ struct NativeDiffView: NSViewRepresentable {
             }
         }
 
-        private func pairLinesForSplit(hunk: DiffHunk) -> [FlatRow] {
-            var out: [FlatRow] = []
-            let lines = hunk.lines
-            var i = 0
-            while i < lines.count {
-                let line = lines[i]
-                if line.kind == .context || line.kind == .noNewline {
-                    out.append(.splitPair(left: line, right: line, hunk: hunk))
-                    i += 1
-                } else if line.kind == .deletion {
-                    var dels: [DiffLine] = []
-                    while i < lines.count && lines[i].kind == .deletion {
-                        dels.append(lines[i])
-                        i += 1
-                    }
-                    var adds: [DiffLine] = []
-                    while i < lines.count && lines[i].kind == .addition {
-                        adds.append(lines[i])
-                        i += 1
-                    }
-                    let maxCount = max(dels.count, adds.count)
-                    for k in 0..<maxCount {
-                        let l = k < dels.count ? dels[k] : nil
-                        let r = k < adds.count ? adds[k] : nil
-                        out.append(.splitPair(left: l, right: r, hunk: hunk))
-                    }
-                } else if line.kind == .addition {
-                    out.append(.splitPair(left: nil, right: line, hunk: hunk))
-                    i += 1
-                }
+        func scrollToRow(_ rowIndex: Int) {
+            guard let tableView, let scrollView, rowIndex >= 0 && rowIndex < rows.count else { return }
+            let rowRect = tableView.rect(ofRow: rowIndex)
+            let visibleHeight = scrollView.contentView.bounds.height
+            let maxY = max(0, tableView.bounds.height - visibleHeight)
+            let targetY = min(max(0, rowRect.midY - visibleHeight * 0.4), maxY)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: scrollView.contentView.bounds.origin.x, y: targetY))
             }
-            return out
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            updateSelectionState(lastSelectedIDs)
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -215,6 +551,8 @@ struct NativeDiffView: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard row < rows.count else { return nil }
             let isDark = tableView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let needle = lastSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isActiveMatch = (lastActiveMatchRowIndex == row)
 
             switch rows[row] {
             case .hunkHeader(let hunk, let isFirst):
@@ -253,6 +591,7 @@ struct NativeDiffView: NSViewRepresentable {
                     ?? UnifiedDiffLineCellView(identifier: id)
 
                 let isSelected = lastSelectedIDs.contains(line.id)
+                let isSearchHit = !needle.isEmpty && line.text.localizedCaseInsensitiveContains(needle)
                 cell.configure(
                     line: line,
                     language: language,
@@ -263,7 +602,16 @@ struct NativeDiffView: NSViewRepresentable {
                     isDark: isDark,
                     isInteractive: parent.isInteractive && (line.kind == .addition || line.kind == .deletion),
                     isSelected: isSelected,
+                    isSearchHit: isSearchHit,
+                    isActiveSearchHit: isSearchHit && isActiveMatch,
+                    onFocusRow: { [weak self, weak tableView] in
+                        self?.lastFocusedRowIndex = row
+                        if let tableView {
+                            tableView.window?.makeFirstResponder(tableView)
+                        }
+                    },
                     onToggleSelect: { [weak self] shiftHeld in
+                        self?.lastFocusedRowIndex = row
                         self?.handleLineClick(line: line, hunk: hunk, shiftHeld: shiftHeld)
                     }
                 )
@@ -276,6 +624,8 @@ struct NativeDiffView: NSViewRepresentable {
 
                 let leftSel = left.map { lastSelectedIDs.contains($0.id) } ?? false
                 let rightSel = right.map { lastSelectedIDs.contains($0.id) } ?? false
+                let leftHit = !needle.isEmpty && (left?.text.localizedCaseInsensitiveContains(needle) ?? false)
+                let rightHit = !needle.isEmpty && (right?.text.localizedCaseInsensitiveContains(needle) ?? false)
                 cell.configure(
                     left: left,
                     right: right,
@@ -287,7 +637,17 @@ struct NativeDiffView: NSViewRepresentable {
                     isInteractive: parent.isInteractive,
                     leftSelected: leftSel,
                     rightSelected: rightSel,
+                    leftSearchHit: leftHit,
+                    rightSearchHit: rightHit,
+                    isActiveSearchHit: (leftHit || rightHit) && isActiveMatch,
+                    onFocusRow: { [weak self, weak tableView] in
+                        self?.lastFocusedRowIndex = row
+                        if let tableView {
+                            tableView.window?.makeFirstResponder(tableView)
+                        }
+                    },
                     onToggleLine: { [weak self] line, shiftHeld in
+                        self?.lastFocusedRowIndex = row
                         self?.handleLineClick(line: line, hunk: hunk, shiftHeld: shiftHeld)
                     }
                 )
@@ -324,6 +684,126 @@ struct NativeDiffView: NSViewRepresentable {
             parent.selectedLineIDs = next
             updateSelectionState(next)
         }
+
+        // MARK: - Copy & Context Menu (P0-4)
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let tableView else { return }
+            let row = tableView.clickedRow
+            guard row >= 0 && row < rows.count else { return }
+            contextRowIndex = row
+
+            switch rows[row] {
+            case .unifiedLine, .splitPair:
+                let copyLineItem = NSMenuItem(title: "复制此行代码", action: #selector(handleCopyClickedLine), keyEquivalent: "")
+                copyLineItem.target = self
+                menu.addItem(copyLineItem)
+
+                if !lastSelectedIDs.isEmpty {
+                    let copySelItem = NSMenuItem(title: "复制选中行（\(lastSelectedIDs.count) 行）", action: #selector(handleCopySelectedLines), keyEquivalent: "")
+                    copySelItem.target = self
+                    menu.addItem(copySelItem)
+                }
+
+                menu.addItem(.separator())
+
+                let copyHunkItem = NSMenuItem(title: "复制整个改动块 (Hunk)", action: #selector(handleCopyHunk), keyEquivalent: "")
+                copyHunkItem.target = self
+                menu.addItem(copyHunkItem)
+
+            case .hunkHeader:
+                let copyHunkItem = NSMenuItem(title: "复制整个改动块 (Hunk)", action: #selector(handleCopyHunk), keyEquivalent: "")
+                copyHunkItem.target = self
+                menu.addItem(copyHunkItem)
+            }
+        }
+
+        func copySelectionOrFocusedLine() {
+            if !lastSelectedIDs.isEmpty {
+                copySelectedLines()
+                return
+            }
+            if let row = lastFocusedRowIndex, row >= 0 && row < rows.count {
+                copyLine(at: row)
+            }
+        }
+
+        @objc private func handleCopyClickedLine() {
+            guard contextRowIndex >= 0 && contextRowIndex < rows.count else { return }
+            copyLine(at: contextRowIndex)
+        }
+
+        @objc private func handleCopySelectedLines() {
+            copySelectedLines()
+        }
+
+        @objc private func handleCopyHunk() {
+            guard contextRowIndex >= 0 && contextRowIndex < rows.count else { return }
+            let targetHunk: DiffHunk
+            switch rows[contextRowIndex] {
+            case .hunkHeader(let hunk, _): targetHunk = hunk
+            case .unifiedLine(_, let hunk): targetHunk = hunk
+            case .splitPair(_, _, let hunk): targetHunk = hunk
+            }
+            let text = targetHunk.lines
+                .filter { $0.kind != .noNewline }
+                .map(\.text)
+                .joined(separator: "\n")
+            writePasteboard(text, feedback: "已复制整个改动块（\(targetHunk.lines.count) 行）")
+        }
+
+        private func copyLine(at row: Int) {
+            let text: String?
+            switch rows[row] {
+            case .unifiedLine(let line, _):
+                text = line.text
+            case .splitPair(let left, let right, _):
+                text = right?.text ?? left?.text
+            case .hunkHeader(let hunk, _):
+                text = hunk.header
+            }
+            if let text {
+                writePasteboard(text, feedback: "已复制此行代码")
+            }
+        }
+
+        private func copySelectedLines() {
+            var collected: [String] = []
+            for hunk in parent.diff.hunks {
+                for line in hunk.lines where lastSelectedIDs.contains(line.id) {
+                    collected.append(line.text)
+                }
+            }
+            guard !collected.isEmpty else { return }
+            writePasteboard(collected.joined(separator: "\n"), feedback: "已复制 \(collected.count) 行代码")
+        }
+
+        private func writePasteboard(_ text: String, feedback: String) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            parent.onCopied?(feedback)
+        }
+    }
+}
+
+// MARK: - Custom NSTableView for ⌘C Copy
+
+private final class DiffTableView: NSTableView {
+    var onCopyShortcut: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == [.command], event.charactersIgnoringModifiers?.lowercased() == "c",
+           window?.firstResponder === self {
+            onCopyShortcut?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        onCopyShortcut?()
     }
 }
 
@@ -414,12 +894,12 @@ private final class HunkHeaderCellView: NSTableCellView {
 
         if selectedCount > 0 {
             let verb = isStaged ? "取消暂存" : "暂存"
-            primaryButton.configure(title: "\(verb) \(selectedCount) 行", style: .accent)
+            primaryButton.configure(title: "\(verb) \(selectedCount) 行", style: .accent, fontScale: fontScale)
         } else {
             let verb = isStaged ? "取消此块" : "暂存此块"
-            primaryButton.configure(title: verb, style: .neutral)
+            primaryButton.configure(title: verb, style: .neutral, fontScale: fontScale)
         }
-        discardButton.configure(title: "放弃", style: .danger)
+        discardButton.configure(title: "放弃", style: .danger, fontScale: fontScale)
 
         needsLayout = true
     }
@@ -432,19 +912,21 @@ private final class HunkHeaderCellView: NSTableCellView {
         topDivider.frame = NSRect(x: 0, y: barHeight - 1, width: bounds.width, height: 1)
         bottomDivider.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
 
-        var rightEdge = bounds.width - 12
+        // 当超长行撑宽列时，将 Hunk 操作按钮固定在视口右侧，避免被推到屏幕外
+        let visibleW = enclosingScrollView?.contentView.bounds.width ?? bounds.width
+        var rightEdge = min(bounds.width, max(visibleW, 360)) - 12
+        let btnH = ceil(21 * max(1.0, fontScale))
+
         if !primaryButton.isHidden {
             primaryButton.sizeToFit()
-            let w = primaryButton.frame.width + 16
-            let h: CGFloat = 21
-            primaryButton.frame = NSRect(x: rightEdge - w, y: (barHeight - h) / 2, width: w, height: h)
+            let w = primaryButton.frame.width + ceil(16 * max(1.0, fontScale))
+            primaryButton.frame = NSRect(x: rightEdge - w, y: (barHeight - btnH) / 2, width: w, height: btnH)
             rightEdge -= (w + 6)
         }
         if !discardButton.isHidden {
             discardButton.sizeToFit()
-            let w = discardButton.frame.width + 14
-            let h: CGFloat = 21
-            discardButton.frame = NSRect(x: rightEdge - w, y: (barHeight - h) / 2, width: w, height: h)
+            let w = discardButton.frame.width + ceil(14 * max(1.0, fontScale))
+            discardButton.frame = NSRect(x: rightEdge - w, y: (barHeight - btnH) / 2, width: w, height: btnH)
             rightEdge -= (w + 10)
         }
 
@@ -462,6 +944,7 @@ private final class HunkHeaderCellView: NSTableCellView {
 private final class PillActionButton: NSButton {
     enum Style { case neutral, accent, danger }
     private var currentStyle: Style = .neutral
+    private var fontScale: CGFloat = 1.0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -473,9 +956,10 @@ private final class PillActionButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(title: String, style: Style) {
+    func configure(title: String, style: Style, fontScale: CGFloat = 1.0) {
         self.title = title
         self.currentStyle = style
+        self.fontScale = fontScale
         updateAppearance()
     }
 
@@ -505,7 +989,7 @@ private final class PillActionButton: NSButton {
         attributedTitle = NSAttributedString(
             string: title,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 10.8, weight: .medium),
+                .font: NSFont.systemFont(ofSize: 10.8 * fontScale, weight: .medium),
                 .foregroundColor: contentTintColor ?? VeinTheme.nsTextPrimary
             ]
         )
@@ -523,6 +1007,9 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
     private var fontScale: CGFloat = 1.0
     private var isInteractive: Bool = false
     private var isSelectedLine: Bool = false
+    private var isSearchHit: Bool = false
+    private var isActiveSearchHit: Bool = false
+    private var onFocusRow: (() -> Void)?
     private var onToggleSelect: ((Bool) -> Void)?
 
     private var gutterWidth: CGFloat { ceil(94 * max(1.0, fontScale)) }
@@ -548,6 +1035,9 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         isDark: Bool,
         isInteractive: Bool,
         isSelected: Bool,
+        isSearchHit: Bool,
+        isActiveSearchHit: Bool,
+        onFocusRow: @escaping () -> Void,
         onToggleSelect: @escaping (Bool) -> Void
     ) {
         self.line = line
@@ -557,6 +1047,9 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         self.fontScale = fontScale
         self.isInteractive = isInteractive
         self.isSelectedLine = isSelected
+        self.isSearchHit = isSearchHit
+        self.isActiveSearchHit = isActiveSearchHit
+        self.onFocusRow = onFocusRow
         self.onToggleSelect = onToggleSelect
 
         let attr = SyntaxHighlighter.highlight(
@@ -580,6 +1073,7 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onFocusRow?()
         if isInteractive {
             let shift = event.modifierFlags.contains(.shift)
             onToggleSelect?(shift)
@@ -600,6 +1094,12 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         if isSelectedLine {
             rowBg = VeinTheme.nsSelectedLineBg
             gutterBg = VeinTheme.nsAccent.withAlphaComponent(0.28)
+        } else if isActiveSearchHit {
+            rowBg = VeinTheme.nsModText.withAlphaComponent(0.28)
+            gutterBg = VeinTheme.nsModText.withAlphaComponent(0.32)
+        } else if isSearchHit {
+            rowBg = VeinTheme.nsModText.withAlphaComponent(0.13)
+            gutterBg = VeinTheme.nsModText.withAlphaComponent(0.16)
         } else {
             switch line.kind {
             case .addition:
@@ -635,9 +1135,12 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         gutterBg.setFill()
         NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height).fill()
 
-        // Subtle selection accent bar on left edge
+        // Subtle selection or active-search accent bar on left edge
         if isSelectedLine {
             VeinTheme.nsAccent.setFill()
+            NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
+        } else if isActiveSearchHit {
+            VeinTheme.nsModText.setFill()
             NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
         }
 
@@ -693,6 +1196,10 @@ private final class SplitDiffLineCellView: NSTableCellView {
     private var isInteractive: Bool = false
     private var leftSelected: Bool = false
     private var rightSelected: Bool = false
+    private var leftSearchHit: Bool = false
+    private var rightSearchHit: Bool = false
+    private var isActiveSearchHit: Bool = false
+    private var onFocusRow: (() -> Void)?
     private var onToggleLine: ((DiffLine, Bool) -> Void)?
 
     private var halfGutterWidth: CGFloat { ceil(46 * max(1.0, fontScale)) }
@@ -719,6 +1226,10 @@ private final class SplitDiffLineCellView: NSTableCellView {
         isInteractive: Bool,
         leftSelected: Bool,
         rightSelected: Bool,
+        leftSearchHit: Bool,
+        rightSearchHit: Bool,
+        isActiveSearchHit: Bool,
+        onFocusRow: @escaping () -> Void,
         onToggleLine: @escaping (DiffLine, Bool) -> Void
     ) {
         self.leftLine = left
@@ -729,6 +1240,10 @@ private final class SplitDiffLineCellView: NSTableCellView {
         self.isInteractive = isInteractive
         self.leftSelected = leftSelected
         self.rightSelected = rightSelected
+        self.leftSearchHit = leftSearchHit
+        self.rightSearchHit = rightSearchHit
+        self.isActiveSearchHit = isActiveSearchHit
+        self.onFocusRow = onFocusRow
         self.onToggleLine = onToggleLine
 
         self.leftAttr = left.map { makeAttr(for: $0, language: language, font: codeFont, isDark: isDark) }
@@ -759,6 +1274,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onFocusRow?()
         guard isInteractive else {
             super.mouseDown(with: event)
             return
@@ -784,14 +1300,16 @@ private final class SplitDiffLineCellView: NSTableCellView {
             line: leftLine,
             attr: leftAttr,
             isLeft: true,
-            isSelected: leftSelected
+            isSelected: leftSelected,
+            isSearchHit: leftSearchHit
         )
         drawHalf(
             rect: NSRect(x: midX, y: 0, width: bounds.width - midX, height: bounds.height),
             line: rightLine,
             attr: rightAttr,
             isLeft: false,
-            isSelected: rightSelected
+            isSelected: rightSelected,
+            isSearchHit: rightSearchHit
         )
 
         // Center hairline divider
@@ -799,7 +1317,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
         NSRect(x: midX, y: 0, width: 1, height: bounds.height).fill()
     }
 
-    private func drawHalf(rect: NSRect, line: DiffLine?, attr: NSAttributedString?, isLeft: Bool, isSelected: Bool) {
+    private func drawHalf(rect: NSRect, line: DiffLine?, attr: NSAttributedString?, isLeft: Bool, isSelected: Bool, isSearchHit: Bool) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
         ctx.clip(to: rect)
@@ -817,6 +1335,12 @@ private final class SplitDiffLineCellView: NSTableCellView {
         if isSelected {
             rowBg = VeinTheme.nsSelectedLineBg
             gutterBg = VeinTheme.nsAccent.withAlphaComponent(0.28)
+        } else if isSearchHit && isActiveSearchHit {
+            rowBg = VeinTheme.nsModText.withAlphaComponent(0.28)
+            gutterBg = VeinTheme.nsModText.withAlphaComponent(0.32)
+        } else if isSearchHit {
+            rowBg = VeinTheme.nsModText.withAlphaComponent(0.13)
+            gutterBg = VeinTheme.nsModText.withAlphaComponent(0.16)
         } else if line.kind == .deletion {
             rowBg = VeinTheme.nsDelBg
             gutterBg = VeinTheme.nsDelGutterBg
@@ -836,6 +1360,9 @@ private final class SplitDiffLineCellView: NSTableCellView {
 
         if isSelected {
             VeinTheme.nsAccent.setFill()
+            NSRect(x: rect.minX, y: 0, width: 3, height: rect.height).fill()
+        } else if isSearchHit && isActiveSearchHit {
+            VeinTheme.nsModText.setFill()
             NSRect(x: rect.minX, y: 0, width: 3, height: rect.height).fill()
         }
 

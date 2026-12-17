@@ -1,8 +1,11 @@
 import Foundation
+import Darwin
 
 enum GitError: LocalizedError {
     case notARepository(String)
     case commandFailed(command: String, exitCode: Int32, stderr: String)
+    case timedOut(command: String, timeout: TimeInterval)
+    case invalidReference(String)
     case cancelled
 
     var errorDescription: String? {
@@ -12,6 +15,10 @@ enum GitError: LocalizedError {
         case .commandFailed(_, _, let stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "Git 操作执行失败" : trimmed
+        case .timedOut(_, let timeout):
+            return "Git 操作超时（超过 \(Int(timeout)) 秒），已自动终止"
+        case .invalidReference(let ref):
+            return "非法的 Git 引用或参数名称：\(ref)"
         case .cancelled:
             return "操作已取消"
         }
@@ -22,6 +29,14 @@ struct GitCommandResult: Sendable {
     let stdout: Data
     let stderr: Data
     let exitCode: Int32
+    let stdoutTruncated: Bool
+
+    init(stdout: Data, stderr: Data, exitCode: Int32, stdoutTruncated: Bool = false) {
+        self.stdout = stdout
+        self.stderr = stderr
+        self.exitCode = exitCode
+        self.stdoutTruncated = stdoutTruncated
+    }
 
     var stdoutString: String {
         String(decoding: stdout, as: UTF8.self)
@@ -32,16 +47,113 @@ struct GitCommandResult: Sendable {
     }
 }
 
+private final class ManagedProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+    private var timedOut = false
+    private var truncated = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    var didTimeOut: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timedOut
+    }
+
+    var didTruncate: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return truncated
+    }
+
+    /// Registers the process if not already cancelled or timed out. Returns false if launch should be aborted.
+    func attach(_ process: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled || timedOut {
+            return false
+        }
+        self.process = process
+        return true
+    }
+
+    func cancel() {
+        let target: Process?
+        lock.lock()
+        cancelled = true
+        target = process
+        lock.unlock()
+        Self.terminateProcess(target)
+    }
+
+    func markTimedOut() {
+        let target: Process?
+        lock.lock()
+        if cancelled || truncated {
+            lock.unlock()
+            return
+        }
+        timedOut = true
+        target = process
+        lock.unlock()
+        Self.terminateProcess(target)
+    }
+
+    func markTruncated() {
+        let target: Process?
+        lock.lock()
+        if cancelled || timedOut || truncated {
+            lock.unlock()
+            return
+        }
+        truncated = true
+        target = process
+        lock.unlock()
+        Self.terminateProcess(target)
+    }
+
+    func clear() {
+        lock.lock()
+        process = nil
+        lock.unlock()
+    }
+
+    private static func terminateProcess(_ process: Process?) {
+        guard let process, process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+            if process.isRunning && pid > 0 {
+                Darwin.kill(pid, SIGKILL)
+            }
+        }
+    }
+}
+
 /// High-performance non-blocking async Git runner.
 /// Reads stdout and stderr concurrently on GCD queues to prevent pipe buffer deadlocks
-/// on large diffs or deep commit logs, and avoids shell overhead by launching git directly.
+/// on large diffs or deep commit logs, supports cooperative cancellation & timeouts,
+/// and avoids shell overhead by launching git directly.
 final class GitRunner: @unchecked Sendable {
     static let shared = GitRunner()
+
+    private static let networkSubcommands: Set<String> = [
+        "fetch", "pull", "push", "clone", "ls-remote", "submodule"
+    ]
 
     let gitExecutableURL: URL
     private let baseEnvironment: [String: String]
 
     private init() {
+        // Ignore SIGPIPE process-wide so writing to a closed stdin pipe never crashes the app
+        signal(SIGPIPE, SIG_IGN)
+
         let candidates = [
             "/usr/bin/git",
             "/opt/homebrew/bin/git",
@@ -69,20 +181,47 @@ final class GitRunner: @unchecked Sendable {
         self.baseEnvironment = env
     }
 
+    static func defaultTimeout(for arguments: [String]) -> TimeInterval {
+        // Skip leading global git flags like `-c key=val` to inspect the subcommand
+        var i = 0
+        while i < arguments.count {
+            let arg = arguments[i]
+            if arg == "-c" || arg == "-C" {
+                i += 2
+                continue
+            }
+            if arg.hasPrefix("-") {
+                i += 1
+                continue
+            }
+            return networkSubcommands.contains(arg) ? 120 : 30
+        }
+        return 30
+    }
+
     func run(
         _ arguments: [String],
         in directory: URL,
         stdinData: Data? = nil,
-        allowFailure: Bool = false
+        allowFailure: Bool = false,
+        timeout: TimeInterval? = nil,
+        maxStdoutBytes: Int? = nil
     ) async throws -> GitCommandResult {
         try Task.checkCancellation()
 
         let executable = self.gitExecutableURL
         let environment = self.baseEnvironment
+        let effectiveTimeout = timeout ?? Self.defaultTimeout(for: arguments)
+        let processBox = ManagedProcessBox()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
+                    if processBox.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
                     let process = Process()
                     process.executableURL = executable
                     process.arguments = arguments
@@ -99,6 +238,11 @@ final class GitRunner: @unchecked Sendable {
                         process.standardInput = stdinPipe
                     }
 
+                    guard processBox.attach(process) else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
                     let stdoutHandle = stdoutPipe.fileHandleForReading
                     let stderrHandle = stderrPipe.fileHandleForReading
 
@@ -109,14 +253,50 @@ final class GitRunner: @unchecked Sendable {
                     do {
                         try process.run()
                     } catch {
+                        processBox.clear()
+                        try? stdoutHandle.close()
+                        try? stderrHandle.close()
+                        if let stdinPipe {
+                            try? stdinPipe.fileHandleForWriting.close()
+                        }
                         continuation.resume(throwing: error)
                         return
+                    }
+
+                    // Re-check in case cancellation raced right before process.run()
+                    if processBox.isCancelled {
+                        processBox.cancel()
+                    }
+
+                    var timeoutWorkItem: DispatchWorkItem?
+                    if effectiveTimeout > 0 {
+                        let item = DispatchWorkItem {
+                            processBox.markTimedOut()
+                        }
+                        timeoutWorkItem = item
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + effectiveTimeout, execute: item)
                     }
 
                     // Drain stdout & stderr concurrently so large outputs never deadlock the kernel pipe buffer
                     readGroup.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
-                        stdoutBuffer = stdoutHandle.readDataToEndOfFile()
+                        if let maxBytes = maxStdoutBytes, maxBytes > 0 {
+                            // P1-3: 流式分块读取并在超过上限时立即截断并终止子进程，防止超大 Diff 导致内存飙升
+                            while let chunk = try? stdoutHandle.read(upToCount: 65_536), !chunk.isEmpty {
+                                if stdoutBuffer.count + chunk.count > maxBytes {
+                                    let remaining = maxBytes - stdoutBuffer.count
+                                    if remaining > 0 {
+                                        stdoutBuffer.append(chunk.prefix(remaining))
+                                    }
+                                    processBox.markTruncated()
+                                    try? stdoutHandle.close()
+                                    break
+                                }
+                                stdoutBuffer.append(chunk)
+                            }
+                        } else {
+                            stdoutBuffer = stdoutHandle.readDataToEndOfFile()
+                        }
                         readGroup.leave()
                     }
 
@@ -130,27 +310,45 @@ final class GitRunner: @unchecked Sendable {
                         DispatchQueue.global(qos: .userInitiated).async {
                             let writeHandle = stdinPipe.fileHandleForWriting
                             if !stdinData.isEmpty {
-                                writeHandle.write(stdinData)
+                                // Use throwing Swift API (never raises uncaught ObjC NSException on broken pipe)
+                                try? writeHandle.write(contentsOf: stdinData)
                             }
                             try? writeHandle.close()
                         }
                     }
 
                     process.waitUntilExit()
+                    timeoutWorkItem?.cancel()
                     readGroup.wait()
+                    processBox.clear()
 
                     try? stdoutHandle.close()
                     try? stderrHandle.close()
 
+                    let commandDisplay = "git " + arguments.joined(separator: " ")
+                    if processBox.didTimeOut {
+                        continuation.resume(throwing: GitError.timedOut(
+                            command: commandDisplay,
+                            timeout: effectiveTimeout
+                        ))
+                        return
+                    }
+                    if processBox.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    let wasTruncated = processBox.didTruncate
                     let result = GitCommandResult(
                         stdout: stdoutBuffer,
                         stderr: stderrBuffer,
-                        exitCode: process.terminationStatus
+                        exitCode: wasTruncated ? 0 : process.terminationStatus,
+                        stdoutTruncated: wasTruncated
                     )
 
-                    if !allowFailure && result.exitCode != 0 {
+                    if !allowFailure && !wasTruncated && result.exitCode != 0 {
                         continuation.resume(throwing: GitError.commandFailed(
-                            command: "git " + arguments.joined(separator: " "),
+                            command: commandDisplay,
                             exitCode: result.exitCode,
                             stderr: result.stderrString
                         ))
@@ -160,7 +358,7 @@ final class GitRunner: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            // Task cancellation propagates naturally when awaited callers discard stale work
+            processBox.cancel()
         }
     }
 

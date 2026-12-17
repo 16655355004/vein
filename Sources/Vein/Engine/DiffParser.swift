@@ -383,6 +383,7 @@ enum DiffParser {
         var oldCount = 0
         var newCount = 0
         var hasEffectiveChange = false
+        var lastLineEmitted = false
 
         for line in hunk.lines {
             let isSelected = selectedLineIDs.contains(line.id)
@@ -391,6 +392,7 @@ enum DiffParser {
                 patchLines.append(" " + line.text)
                 oldCount += 1
                 newCount += 1
+                lastLineEmitted = true
 
             case .addition:
                 if !reverse {
@@ -398,17 +400,22 @@ enum DiffParser {
                         patchLines.append("+" + line.text)
                         newCount += 1
                         hasEffectiveChange = true
+                        lastLineEmitted = true
+                    } else {
+                        // unselected addition omitted when staging forward
+                        lastLineEmitted = false
                     }
-                    // unselected addition omitted when staging forward
                 } else {
                     if isSelected {
                         patchLines.append("+" + line.text)
                         newCount += 1
                         hasEffectiveChange = true
+                        lastLineEmitted = true
                     } else {
                         patchLines.append(" " + line.text)
                         oldCount += 1
                         newCount += 1
+                        lastLineEmitted = true
                     }
                 }
 
@@ -418,22 +425,30 @@ enum DiffParser {
                         patchLines.append("-" + line.text)
                         oldCount += 1
                         hasEffectiveChange = true
+                        lastLineEmitted = true
                     } else {
                         patchLines.append(" " + line.text)
                         oldCount += 1
                         newCount += 1
+                        lastLineEmitted = true
                     }
                 } else {
                     if isSelected {
                         patchLines.append("-" + line.text)
                         oldCount += 1
                         hasEffectiveChange = true
+                        lastLineEmitted = true
+                    } else {
+                        // unselected deletion omitted when applying in reverse
+                        lastLineEmitted = false
                     }
-                    // unselected deletion omitted when applying in reverse
                 }
 
             case .noNewline:
-                patchLines.append(line.rawLine)
+                // P2-2: 仅当紧邻的前一行被保留到补丁中时才附带 `\ No newline at end of file`
+                if lastLineEmitted {
+                    patchLines.append(line.rawLine)
+                }
             }
         }
 

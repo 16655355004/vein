@@ -50,7 +50,7 @@ struct RepoOperationBanner: View {
                     .help(conflictCount > 0 ? "请先解决全部冲突并暂存文件" : "继续当前 Git 操作")
 
                     Button {
-                        appState.abortRepoOperation()
+                        appState.requestAbortRepoOperation()
                     } label: {
                         Text("中止")
                             .font(.system(size: 11, weight: .medium))
@@ -101,6 +101,30 @@ struct ConflictResolverView: View {
                 }
 
                 Spacer()
+
+                if appState.canUndoConflictResolution {
+                    Button {
+                        appState.undoConflictResolution()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("撤销上一步")
+                                .font(.system(size: 10.8, weight: .medium))
+                        }
+                        .foregroundColor(VeinTheme.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(VeinTheme.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .stroke(VeinTheme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("撤销上一步冲突解决操作")
+                }
 
                 if document.hasConflicts {
                     actionPill("全部采用当前", color: VeinTheme.addText) {
@@ -260,6 +284,7 @@ private struct ConflictBlockCard: View {
     @Environment(\.veinFontScale) private var fontScale
     let block: ConflictBlock
     let onResolve: (ConflictResolutionChoice) -> Void
+    @State private var showBaseSection = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -271,6 +296,28 @@ private struct ConflictBlockCard: View {
                 Text("第 \(block.startLine) 行起")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(VeinTheme.textMuted)
+
+                if let baseLines = block.baseLines {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showBaseSection.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: showBaseSection ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("共同祖先 (\(baseLines.count) 行)")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundColor(VeinTheme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(VeinTheme.canvas.opacity(0.7))
+                        .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("展开或收起 diff3 共同祖先版本 (Base)")
+                }
 
                 Spacer()
 
@@ -291,6 +338,17 @@ private struct ConflictBlockCard: View {
                 accent: VeinTheme.addText,
                 bg: Color(nsColor: VeinTheme.nsAddBg)
             )
+
+            // 可折叠 diff3 共同祖先 (Base)
+            if showBaseSection, let baseLines = block.baseLines {
+                Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+                codeSection(
+                    label: "共同祖先 · Base",
+                    lines: baseLines,
+                    accent: VeinTheme.textSecondary,
+                    bg: VeinTheme.sidebar.opacity(0.6)
+                )
+            }
 
             Rectangle().fill(VeinTheme.hairline).frame(height: 1)
 
@@ -353,5 +411,86 @@ private struct ConflictBlockCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 二进制冲突或修改/删除类冲突的专用解决视图（当无法解析为文本冲突标记时自动兜底）。
+struct NonTextConflictResolverView: View {
+    @EnvironmentObject var appState: AppState
+    let file: FileChange
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 30, weight: .ultraLight))
+                .foregroundColor(VeinTheme.delText)
+            Text("二进制或修改/删除冲突")
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(VeinTheme.textPrimary)
+            Text("\(file.path) 无法按文本冲突标记逐块合并，请选择保留哪一侧版本或删除此文件：")
+                .font(.system(size: 11.8))
+                .foregroundColor(VeinTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: 10) {
+                Button {
+                    appState.resolveConflictUsingGitSide(path: file.path, useOurs: true)
+                } label: {
+                    Text("采用当前版本 (Ours)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(VeinTheme.addText)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    appState.resolveConflictUsingGitSide(path: file.path, useOurs: false)
+                } label: {
+                    Text("采用传入版本 (Theirs)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(VeinTheme.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    appState.removeConflictedFile(path: file.path)
+                } label: {
+                    Text("删除此文件并暂存")
+                        .font(.system(size: 11.8, weight: .medium))
+                        .foregroundColor(VeinTheme.delText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(VeinTheme.delText.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(VeinTheme.delText.opacity(0.28), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                appState.openFileInDefaultApp(relativePath: file.path)
+            } label: {
+                Label("在外部应用中打开", systemImage: "arrow.up.forward.app")
+                    .font(.system(size: 11.2, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(VeinTheme.canvas)
     }
 }
