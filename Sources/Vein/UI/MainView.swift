@@ -38,8 +38,12 @@ private struct ActiveWorkspaceView: View {
                 if appState.currentRepo != nil {
                     if workspace.showRepoSidebar {
                         HSplitView {
-                            RepoSidebarView()
-                                .frame(minWidth: 190, idealWidth: 224, maxWidth: 320)
+                            VStack(spacing: 0) {
+                                PaneFocusIndicatorBar(isActive: appState.activePane == .sidebar)
+                                RepoSidebarView()
+                            }
+                            .frame(minWidth: 190, idealWidth: 224, maxWidth: 320)
+                            .simultaneousGesture(TapGesture().onEnded { appState.activePane = .sidebar })
 
                             mainTabContent
                                 .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
@@ -49,6 +53,11 @@ private struct ActiveWorkspaceView: View {
                         mainTabContent
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+
+                    Rectangle()
+                        .fill(VeinTheme.hairline)
+                        .frame(height: 1)
+                    WorkspaceStatusBar()
                 } else {
                     WelcomeEmptyView()
                 }
@@ -67,7 +76,7 @@ private struct ActiveWorkspaceView: View {
                 VStack {
                     Spacer()
                     FloatingActivityPill(operation: op)
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 34)
                 }
                 .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -93,7 +102,7 @@ private struct ActiveWorkspaceView: View {
                             .stroke(VeinTheme.hairline, lineWidth: 1)
                     )
                     .shadow(color: Color.black.opacity(0.28), radius: 14, y: 6)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 34)
                 }
                 .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -642,16 +651,29 @@ private struct UnifiedHeaderBar: View {
                     // 仅在有新版本/下载/校验/待重启时出现的极简更新胶囊，平时完全隐藏保持零噪音
                     UpdateStatusPill()
 
-                    // Right Minimal Action Icons
+                    // P1-1: Fork 风格分组高频操作栏（同步组 | 工作流组 | 工作区组 | 工具组）
                     if appState.currentRepo != nil {
                         let activeKind = appState.activeOperation?.kind
                         let isPullingNow = activeKind == .pull || activeKind == .fastForward || activeKind == .batchUpdate
                         let isPushingNow = activeKind == .push || activeKind == .forcePush
                         let isFetchingNow = activeKind == .fetch || (appState.isSyncing && !isPullingNow && !isPushingNow)
+                        let showLabels = !showHeaderTabPill
 
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            // 1. 同步组：获取 / 拉取 / 推送
+                            HeaderIconButton(
+                                icon: "arrow.clockwise",
+                                label: showLabels ? "获取" : nil,
+                                isSpinning: isFetchingNow,
+                                activeKind: isFetchingNow ? .fetch : nil,
+                                helpText: "获取远程更新 (⌘R)"
+                            ) {
+                                appState.fetch()
+                            }
+
                             HeaderIconButton(
                                 icon: "arrow.down",
+                                label: showLabels ? "拉取" : nil,
                                 badge: appState.status.behind > 0 ? "\(appState.status.behind)" : nil,
                                 activeKind: isPullingNow ? (activeKind ?? .pull) : nil,
                                 helpText: "拉取（\(appState.pullStrategy.shortLabel)，⇧⌘P，右键可切换拉取策略）"
@@ -679,6 +701,7 @@ private struct UnifiedHeaderBar: View {
 
                             HeaderIconButton(
                                 icon: "arrow.up",
+                                label: showLabels ? "推送" : nil,
                                 badge: appState.status.ahead > 0 ? "\(appState.status.ahead)" : nil,
                                 activeKind: isPushingNow ? (activeKind ?? .push) : nil,
                                 helpText: "推送 (⌘P，右键可安全强推)"
@@ -695,20 +718,49 @@ private struct UnifiedHeaderBar: View {
                                 }
                             }
 
+                            headerGroupDivider
+
+                            // 2. 工作流组：贮藏 / 新建分支
                             HeaderIconButton(
-                                icon: "arrow.clockwise",
-                                isSpinning: isFetchingNow,
-                                activeKind: isFetchingNow ? .fetch : nil,
-                                helpText: "获取远程更新 (⌘R)"
+                                icon: "tray.and.arrow.down",
+                                label: showLabels ? "贮藏" : nil,
+                                isDisabled: !appState.status.hasChanges,
+                                helpText: appState.status.hasChanges ? "贮藏当前所有改动 (⌥⌘S)" : "当前工作区没有可贮藏的改动"
                             ) {
-                                appState.fetch()
+                                appState.stashChanges()
                             }
 
-                            Rectangle()
-                                .fill(VeinTheme.hairline)
-                                .frame(width: 1, height: 15)
-                                .padding(.horizontal, 3)
+                            HeaderIconButton(
+                                icon: "arrow.triangle.branch",
+                                label: showLabels ? "分支" : nil,
+                                helpText: "新建分支 (⌘B)"
+                            ) {
+                                appState.newBranchStartPoint = nil
+                                appState.isNewBranchSheetOpen = true
+                            }
 
+                            headerGroupDivider
+
+                            // 3. 工作区组：终端 / 访达
+                            HeaderIconButton(
+                                icon: "terminal",
+                                label: showLabels ? "终端" : nil,
+                                helpText: "在终端中打开当前仓库"
+                            ) {
+                                appState.openInTerminal()
+                            }
+
+                            HeaderIconButton(
+                                icon: "folder",
+                                label: showLabels ? "访达" : nil,
+                                helpText: "在访达中显示当前仓库"
+                            ) {
+                                appState.revealInFinder()
+                            }
+
+                            headerGroupDivider
+
+                            // 4. 工具组：外观与字体 / 命令面板
                             Button {
                                 isDisplayPopoverOpen.toggle()
                             } label: {
@@ -736,6 +788,7 @@ private struct UnifiedHeaderBar: View {
                             .popover(isPresented: $isDisplayPopoverOpen, arrowEdge: .bottom) {
                                 DisplaySettingsPopover()
                                     .environmentObject(workspace)
+                                    .environmentObject(appState)
                             }
 
                             Button {
@@ -772,10 +825,18 @@ private struct UnifiedHeaderBar: View {
         .frame(height: 44)
         .background(VeinTheme.canvas)
     }
+
+    private var headerGroupDivider: some View {
+        Rectangle()
+            .fill(VeinTheme.hairline)
+            .frame(width: 1, height: 15)
+            .padding(.horizontal, 3)
+    }
 }
 
 private struct DisplaySettingsPopover: View {
     @EnvironmentObject var workspace: WorkspaceManager
+    @EnvironmentObject var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -878,6 +939,49 @@ private struct DisplaySettingsPopover: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                }
+            }
+
+            if !appState.installedEditors.isEmpty {
+                Rectangle().fill(VeinTheme.hairline).frame(height: 1)
+
+                HStack(spacing: 6) {
+                    Text("外部编辑器")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(VeinTheme.textSecondary)
+                    Spacer()
+                    Menu {
+                        ForEach(appState.installedEditors) { editor in
+                            Button {
+                                appState.preferredEditorID = editor.id
+                            } label: {
+                                if appState.preferredEditor?.id == editor.id {
+                                    Label(editor.name, systemImage: "checkmark")
+                                } else {
+                                    Text(editor.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(appState.preferredEditor?.name ?? "未选择")
+                                .font(.system(size: 10.6, weight: .medium))
+                                .foregroundColor(VeinTheme.textPrimary)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundColor(VeinTheme.textMuted)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(VeinTheme.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(VeinTheme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
             }
         }
@@ -1007,8 +1111,10 @@ private struct UpdateStatusPill: View {
 
 private struct HeaderIconButton: View {
     let icon: String
+    var label: String? = nil
     var badge: String? = nil
     var isSpinning: Bool = false
+    var isDisabled: Bool = false
     var activeKind: BranchOperationKind? = nil
     let helpText: String
     let action: () -> Void
@@ -1016,29 +1122,43 @@ private struct HeaderIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 3) {
+            HStack(spacing: 3.5) {
                 if let activeKind {
                     DirectionalOperationIcon(kind: activeKind, size: 11.2)
                         .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11.2, weight: .medium))
                         .frame(width: 14, height: 14)
                         .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: isSpinning)
                 }
 
+                if let label {
+                    Text(label)
+                        .font(.system(size: 10.8, weight: .medium))
+                        .lineLimit(1)
+                }
+
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 9.8, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 0.5)
+                        .background((activeKind?.tintColor ?? VeinTheme.accent).opacity(0.16))
+                        .clipShape(Capsule())
                 }
             }
-            .foregroundColor(activeKind?.tintColor ?? (isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary))
-            .padding(.horizontal, 6)
+            .foregroundColor(
+                isDisabled
+                    ? VeinTheme.textMuted.opacity(0.45)
+                    : (activeKind?.tintColor ?? (isHovered ? VeinTheme.textPrimary : VeinTheme.textSecondary))
+            )
+            .padding(.horizontal, label != nil ? 7 : 6)
             .frame(minWidth: 26, minHeight: 26, maxHeight: 26)
             .background(
                 activeKind != nil
                     ? activeKind!.tintColor.opacity(0.14)
-                    : (isHovered ? VeinTheme.elevated : Color.clear)
+                    : (!isDisabled && isHovered ? VeinTheme.elevated : Color.clear)
             )
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(
@@ -1047,6 +1167,7 @@ private struct HeaderIconButton: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
         .onHover { isHovered = $0 }
         .help(helpText)
     }
@@ -1304,5 +1425,181 @@ private struct WelcomeEmptyView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Minimalist Bottom Status Bar (24pt, P1-5)
+
+private struct WorkspaceStatusBar: View {
+    @EnvironmentObject var appState: AppState
+
+    private var shortenedRepoPath: String {
+        guard let path = appState.currentRepo?.path else { return "" }
+        let home = NSHomeDirectory()
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    private var fetchTimeDescription: String {
+        guard let date = appState.lastFetchDate else { return "尚未获取" }
+        let elapsed = max(0, Int(Date().timeIntervalSince(date)))
+        if elapsed < 45 { return "刚刚获取" }
+        if elapsed < 3600 { return "\(elapsed / 60) 分钟前获取" }
+        if elapsed < 86400 { return "\(elapsed / 3600) 小时前获取" }
+        return "\(elapsed / 86400) 天前获取"
+    }
+
+    var body: some View {
+        let totals = appState.statusBarLineTotals
+        let branchDisplay = appState.status.branchName.isEmpty ? "HEAD" : appState.status.branchName
+
+        HStack(spacing: 10) {
+            // Repo path (click to reveal in Finder)
+            Button {
+                appState.revealInFinder()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: appState.isLinkedWorktree ? "square.on.square" : "folder")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(appState.isLinkedWorktree ? VeinTheme.accent : VeinTheme.textMuted)
+                    Text(shortenedRepoPath)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(VeinTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击在访达中显示当前仓库目录")
+
+            if appState.isLinkedWorktree {
+                Text("Worktree")
+                    .font(.system(size: 9.2, weight: .semibold))
+                    .foregroundColor(VeinTheme.accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(VeinTheme.accent.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+
+            statusDivider
+
+            // Current branch + ahead/behind
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 9.2, weight: .semibold))
+                    .foregroundColor(VeinTheme.accent)
+                Text(branchDisplay)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(VeinTheme.textPrimary)
+                    .lineLimit(1)
+                if appState.status.ahead > 0 {
+                    Text("↑\(appState.status.ahead)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(VeinTheme.addText)
+                }
+                if appState.status.behind > 0 {
+                    Text("↓\(appState.status.behind)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(VeinTheme.modText)
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            // Changed files + line totals
+            if appState.status.totalChanges > 0 {
+                HStack(spacing: 5) {
+                    Text("\(appState.status.totalChanges) 个变更文件")
+                        .font(.system(size: 10.4, weight: .medium).monospacedDigit())
+                        .foregroundColor(VeinTheme.textSecondary)
+                    if totals.additions > 0 || totals.deletions > 0 {
+                        HStack(spacing: 3.5) {
+                            if totals.additions > 0 {
+                                Text("+\(totals.additions)")
+                                    .foregroundColor(VeinTheme.addText)
+                            }
+                            if totals.deletions > 0 {
+                                Text("-\(totals.deletions)")
+                                    .foregroundColor(VeinTheme.delText)
+                            }
+                        }
+                        .font(.system(size: 10.2, weight: .semibold, design: .monospaced))
+                    }
+                }
+                statusDivider
+            } else {
+                Text("工作区干净")
+                    .font(.system(size: 10.4))
+                    .foregroundColor(VeinTheme.textMuted)
+                statusDivider
+            }
+
+            // Last Fetch time (click to fetch)
+            Button {
+                appState.fetch()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9.2, weight: .medium))
+                    Text(fetchTimeDescription)
+                        .font(.system(size: 10.4))
+                }
+                .foregroundColor(VeinTheme.textSecondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击立即获取远程更新 (⌘R)")
+
+            if let editor = appState.preferredEditor {
+                statusDivider
+
+                // Quick open preferred IDE (P2-2)
+                Button {
+                    appState.openInPreferredEditor()
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: editor.symbolName)
+                            .font(.system(size: 9.2, weight: .medium))
+                        Text(editor.name)
+                            .font(.system(size: 10.4, weight: .medium))
+                    }
+                    .foregroundColor(VeinTheme.textSecondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("在 \(editor.name) 中打开当前仓库")
+            }
+
+            statusDivider
+
+            // Quick open Terminal
+            Button {
+                appState.openInTerminal()
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text("终端")
+                        .font(.system(size: 10.4, weight: .medium))
+                }
+                .foregroundColor(VeinTheme.textSecondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("在终端中打开当前仓库")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(VeinTheme.sidebar)
+    }
+
+    private var statusDivider: some View {
+        Rectangle()
+            .fill(VeinTheme.hairline)
+            .frame(width: 1, height: 11)
     }
 }

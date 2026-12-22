@@ -9,6 +9,8 @@ struct HistoryView: View {
         HSplitView {
             // Left: Search + High-Speed Native Commit Graph
             VStack(spacing: 0) {
+                PaneFocusIndicatorBar(isActive: appState.activePane == .middle)
+
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11.5))
@@ -79,7 +81,7 @@ struct HistoryView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
-                .background(VeinTheme.sidebar)
+                .background(VeinTheme.midPane)
 
                 Rectangle()
                     .fill(VeinTheme.hairline)
@@ -124,6 +126,11 @@ struct HistoryView: View {
                         rows: appState.graphRows,
                         selectedHash: appState.selectedCommit?.hash,
                         scrollRequestID: appState.historyScrollRequestID,
+                        uncommittedChangesCount: (appState.historySearch.isEmpty && appState.historyRefFilter == nil) ? appState.status.totalChanges : 0,
+                        onSelectUncommitted: {
+                            appState.activeTab = .changes
+                            appState.activePane = .middle
+                        },
                         onSelect: { commit in appState.selectCommit(commit) },
                         onCopySHA: { commit in appState.copyToClipboard(commit.hash, label: "已复制 \(commit.shortHash)") },
                         onCopySubject: { commit in appState.copyToClipboard(commit.subject, label: "已复制提交说明") },
@@ -154,19 +161,21 @@ struct HistoryView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(VeinTheme.sidebar)
+                            .background(VeinTheme.midPane)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
             .frame(minWidth: 320, idealWidth: 420, maxWidth: 580)
-            .background(VeinTheme.sidebar)
+            .background(VeinTheme.midPane)
+            .simultaneousGesture(TapGesture().onEnded { appState.activePane = .middle })
 
             // Right: Commit Inspector + Embedded Native Diff Viewer
             CommitInspectorPane()
                 .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                 .background(VeinTheme.canvas)
+                .simultaneousGesture(TapGesture().onEnded { appState.activePane = .detail })
         }
     }
 }
@@ -177,10 +186,14 @@ private struct CommitInspectorPane: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.veinFontScale) private var fontScale
     @State private var dummySelection: Set<Int> = []
+    @State private var activeHunkIndex: Int = 0
+    @State private var hunkJumpNonce: Int = 0
 
     var body: some View {
-        if let detail = appState.selectedCommitDetail {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            PaneFocusIndicatorBar(isActive: appState.activePane == .detail)
+
+            if let detail = appState.selectedCommitDetail {
                 // Commit Header Card (minimalist, flat)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 10) {
@@ -222,7 +235,7 @@ private struct CommitInspectorPane: View {
                             .textSelection(.enabled)
                     }
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Text(detail.summary.authorName)
                             .font(.system(size: 11.5 * fontScale, weight: .medium))
                             .foregroundColor(VeinTheme.textPrimary)
@@ -232,6 +245,20 @@ private struct CommitInspectorPane: View {
                             .foregroundColor(VeinTheme.textMuted)
 
                         Spacer()
+
+                        if appState.currentCommitImageDiff == nil,
+                           let diff = appState.currentCommitDiff,
+                           !diff.isBinary, !diff.isTooLarge {
+                            if diff.hunks.count > 1 {
+                                DiffHunkStepper(
+                                    hunkCount: diff.hunks.count,
+                                    activeHunkIndex: $activeHunkIndex,
+                                    hunkJumpNonce: $hunkJumpNonce
+                                )
+                            }
+                            DiffContextModeMenu()
+                            DiffSoftWrapToggle()
+                        }
 
                         IgnoreWhitespaceToggle()
 
@@ -251,8 +278,10 @@ private struct CommitInspectorPane: View {
                     CommitFilesPanel(detail: detail)
                 }
 
-                // File Diff
-                if let diff = appState.currentCommitDiff {
+                // File Diff (Image visual diff or Native text diff)
+                if let imgSnap = appState.currentCommitImageDiff {
+                    ImageDiffView(snapshot: imgSnap)
+                } else if let diff = appState.currentCommitDiff {
                     if diff.isBinary {
                         DiffPlaceholderView(icon: "doc.zipper", title: "二进制文件", subtitle: diff.path)
                     } else if diff.isTooLarge {
@@ -264,25 +293,31 @@ private struct CommitInspectorPane: View {
                             diff: diff,
                             mode: appState.diffDisplayMode,
                             isInteractive: false,
+                            softWrap: appState.diffSoftWrap,
                             selectedLineIDs: $dummySelection,
+                            activeHunkIndex: $activeHunkIndex,
+                            hunkJumpNonce: $hunkJumpNonce,
                             onCopied: { msg in appState.showToast(msg) }
                         )
                     }
                 } else {
                     DiffPlaceholderView(icon: "doc.plaintext", title: "选择文件查看改动", subtitle: "点击上方变更文件预览差异")
                 }
+            } else {
+                DiffPlaceholderView(
+                    icon: "point.topleft.down.curvedto.point.bottomright.up",
+                    title: "选择一次提交",
+                    subtitle: "右键任意提交可创建分支、拣选或还原"
+                )
             }
-        } else {
-            DiffPlaceholderView(
-                icon: "point.topleft.down.curvedto.point.bottomright.up",
-                title: "选择一次提交",
-                subtitle: "右键任意提交可创建分支、拣选或还原"
-            )
+        }
+        .onChange(of: appState.selectedCommitFile?.id) { _, _ in
+            activeHunkIndex = 0
         }
     }
 }
 
-// MARK: - Commit Files Panel (Vertical Scrollable List + Filter + Stepper + Drag Resize)
+// MARK: - Commit Files Panel (Vertical Scrollable Tree/Flat List + Filter + Stepper + Drag Resize)
 
 private struct CommitFilesPanel: View {
     @EnvironmentObject var appState: AppState
@@ -291,14 +326,34 @@ private struct CommitFilesPanel: View {
 
     @State private var isCollapsed = false
     @State private var fileFilter = ""
+    @State private var collapsedFolders: Set<String> = []
     @State private var customHeight: CGFloat? = nil
     @State private var dragBaseHeight: CGFloat? = nil
     @State private var isDividerHovered = false
 
+    private var trimmedFilter: String {
+        fileFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var filteredFiles: [CommitFileChange] {
-        let q = fileFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = trimmedFilter.lowercased()
         guard !q.isEmpty else { return detail.files }
         return detail.files.filter { $0.path.lowercased().contains(q) }
+    }
+
+    private var treeRows: [FlatFileTreeRow<CommitFileChange>] {
+        let nodes = FileTreeBuilder.buildTree(from: filteredFiles, compactSingleChildFolders: true)
+        return FileTreeBuilder.flatten(
+            nodes,
+            collapsedPaths: collapsedFolders,
+            forceExpandAll: !trimmedFilter.isEmpty
+        )
+    }
+
+    private var visibleOrderedFiles: [CommitFileChange] {
+        appState.useFileTreeView
+            ? FileTreeBuilder.visibleFiles(from: treeRows)
+            : filteredFiles
     }
 
     private var totalAdditions: Int {
@@ -309,19 +364,19 @@ private struct CommitFilesPanel: View {
         detail.files.reduce(0) { $0 + ($1.isBinary ? 0 : $1.deletions) }
     }
 
-    private var selectedIndexInFiltered: Int? {
+    private var selectedIndexInVisible: Int? {
         guard let selectedID = appState.selectedCommitFile?.id else { return nil }
-        return filteredFiles.firstIndex(where: { $0.id == selectedID })
+        return visibleOrderedFiles.firstIndex(where: { $0.id == selectedID })
     }
 
     private var rowHeight: CGFloat {
-        ceil(26 * fontScale)
+        ceil(25 * fontScale)
     }
 
     private var autoListHeight: CGFloat {
-        let count = max(filteredFiles.count, 1)
+        let count = max(appState.useFileTreeView ? treeRows.count : filteredFiles.count, 1)
         let natural = CGFloat(count) * (rowHeight + 1) + 10
-        let maxAuto = ceil(166 * fontScale)
+        let maxAuto = ceil(176 * fontScale)
         return min(max(natural, rowHeight + 10), maxAuto)
     }
 
@@ -334,7 +389,7 @@ private struct CommitFilesPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Toolbar header: collapse toggle, file count, totals, inline filter, prev/next stepper
+            // Toolbar header: collapse toggle, file count, totals, inline filter, tree toggle, prev/next stepper
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -418,7 +473,7 @@ private struct CommitFilesPanel: View {
                         }
                     }
                     .padding(.horizontal, 7)
-                    .frame(width: 156, height: 21)
+                    .frame(width: 150, height: 21)
                     .background(VeinTheme.canvas.opacity(0.85))
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .overlay(
@@ -427,10 +482,27 @@ private struct CommitFilesPanel: View {
                     )
                 }
 
-                if filteredFiles.count > 1 {
+                if !isCollapsed {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            appState.useFileTreeView.toggle()
+                        }
+                    } label: {
+                        Image(systemName: appState.useFileTreeView ? "list.bullet.indent" : "list.bullet")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(appState.useFileTreeView ? VeinTheme.accent : VeinTheme.textSecondary)
+                            .frame(width: 21, height: 19)
+                            .background(appState.useFileTreeView ? VeinTheme.accent.opacity(0.13) : VeinTheme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(appState.useFileTreeView ? "当前：目录树视图（点击切换为扁平列表）" : "当前：扁平列表视图（点击切换为目录树）")
+                }
+
+                if visibleOrderedFiles.count > 1 {
                     HStack(spacing: 2) {
-                        if let idx = selectedIndexInFiltered {
-                            Text("\(idx + 1)/\(filteredFiles.count)")
+                        if let idx = selectedIndexInVisible {
+                            Text("\(idx + 1)/\(visibleOrderedFiles.count)")
                                 .font(.system(size: 10 * fontScale, weight: .medium).monospacedDigit())
                                 .foregroundColor(VeinTheme.textMuted)
                                 .padding(.trailing, 3)
@@ -482,10 +554,43 @@ private struct CommitFilesPanel: View {
                                     .foregroundColor(VeinTheme.textMuted)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 16)
+                            } else if appState.useFileTreeView {
+                                ForEach(treeRows) { row in
+                                    switch row {
+                                    case .folder(let depth, let folder, let isFolderCollapsed):
+                                        CommitFolderRow(
+                                            folder: folder,
+                                            depth: depth,
+                                            isCollapsed: isFolderCollapsed,
+                                            rowHeight: rowHeight,
+                                            onToggle: {
+                                                withAnimation(.easeOut(duration: 0.12)) {
+                                                    if collapsedFolders.contains(folder.fullPath) {
+                                                        collapsedFolders.remove(folder.fullPath)
+                                                    } else {
+                                                        collapsedFolders.insert(folder.fullPath)
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    case .file(let depth, let file):
+                                        CommitFileRow(
+                                            file: file,
+                                            depth: depth,
+                                            showDirectoryPath: false,
+                                            isSelected: appState.selectedCommitFile?.id == file.id,
+                                            rowHeight: rowHeight,
+                                            onSelect: { appState.selectCommitFile(file) }
+                                        )
+                                        .id(file.id)
+                                    }
+                                }
                             } else {
                                 ForEach(filteredFiles) { file in
                                     CommitFileRow(
                                         file: file,
+                                        depth: 0,
+                                        showDirectoryPath: true,
                                         isSelected: appState.selectedCommitFile?.id == file.id,
                                         rowHeight: rowHeight,
                                         onSelect: { appState.selectCommitFile(file) }
@@ -565,17 +670,83 @@ private struct CommitFilesPanel: View {
         }
         .onChange(of: detail.summary.hash) { _, _ in
             fileFilter = ""
+            collapsedFolders = []
         }
     }
 
     private func stepFile(by delta: Int) {
-        guard !filteredFiles.isEmpty else { return }
-        if let currentIdx = selectedIndexInFiltered {
-            let nextIdx = (currentIdx + delta + filteredFiles.count) % filteredFiles.count
-            appState.selectCommitFile(filteredFiles[nextIdx])
-        } else if let first = filteredFiles.first {
+        guard !visibleOrderedFiles.isEmpty else { return }
+        if let currentIdx = selectedIndexInVisible {
+            let nextIdx = (currentIdx + delta + visibleOrderedFiles.count) % visibleOrderedFiles.count
+            appState.selectCommitFile(visibleOrderedFiles[nextIdx])
+        } else if let first = visibleOrderedFiles.first {
             appState.selectCommitFile(first)
         }
+    }
+}
+
+private struct CommitFolderRow: View {
+    @Environment(\.veinFontScale) private var fontScale
+    let folder: FileTreeFolder<CommitFileChange>
+    let depth: Int
+    let isCollapsed: Bool
+    let rowHeight: CGFloat
+    let onToggle: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 5) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 8.2 * fontScale, weight: .bold))
+                    .foregroundColor(VeinTheme.textMuted)
+                    .frame(width: 10)
+
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 10.5 * fontScale))
+                    .foregroundColor(VeinTheme.accent.opacity(0.75))
+
+                Text(folder.displayPath)
+                    .font(.system(size: 11 * fontScale, weight: .medium))
+                    .foregroundColor(VeinTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Text("\(folder.fileCount)")
+                    .font(.system(size: 9.2 * fontScale, weight: .medium).monospacedDigit())
+                    .foregroundColor(VeinTheme.textMuted)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 0.5)
+                    .background(VeinTheme.elevated)
+                    .clipShape(Capsule())
+
+                Spacer(minLength: 6)
+
+                if folder.totalAdditions > 0 || folder.totalDeletions > 0 {
+                    HStack(spacing: 4) {
+                        if folder.totalAdditions > 0 {
+                            Text("+\(folder.totalAdditions)")
+                                .foregroundColor(VeinTheme.addText.opacity(0.8))
+                        }
+                        if folder.totalDeletions > 0 {
+                            Text("-\(folder.totalDeletions)")
+                                .foregroundColor(VeinTheme.delText.opacity(0.8))
+                        }
+                    }
+                    .font(.system(size: 9.6 * fontScale, design: .monospaced))
+                }
+            }
+            .padding(.leading, 8 + CGFloat(depth) * 14)
+            .padding(.trailing, 8)
+            .frame(height: rowHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(isHovered ? VeinTheme.hover : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -583,30 +754,41 @@ private struct CommitFileRow: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.veinFontScale) private var fontScale
     let file: CommitFileChange
+    let depth: Int
+    let showDirectoryPath: Bool
     let isSelected: Bool
     let rowHeight: CGFloat
     let onSelect: () -> Void
     @State private var isHovered = false
 
+    private var iconInfo: FileSemanticIconInfo {
+        FileSemanticIcon.info(forFileName: file.fileName, extension: file.treeFileExtension)
+    }
+
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Text(file.kind.label)
                     .font(.system(size: 9.2 * fontScale, weight: .bold, design: .monospaced))
                     .foregroundColor(VeinTheme.statusColor(for: file.kind))
-                    .frame(width: 16, height: 16)
+                    .frame(width: 15, height: 15)
                     .background(VeinTheme.statusColor(for: file.kind).opacity(0.14))
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+
+                Image(systemName: iconInfo.symbolName)
+                    .font(.system(size: 10.2 * fontScale))
+                    .foregroundColor(iconInfo.tint.opacity(0.9))
+                    .frame(width: 13)
 
                 Text(file.fileName)
-                    .font(.system(size: 11.5 * fontScale, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 11.4 * fontScale, weight: isSelected ? .semibold : .medium))
                     .foregroundColor(isSelected ? VeinTheme.textPrimary : VeinTheme.textSecondary)
                     .lineLimit(1)
                     .layoutPriority(2)
 
-                if !file.directoryPath.isEmpty {
+                if showDirectoryPath && !file.directoryPath.isEmpty {
                     Text(file.directoryPath)
-                        .font(.system(size: 10.6 * fontScale, design: .monospaced))
+                        .font(.system(size: 10.4 * fontScale, design: .monospaced))
                         .foregroundColor(VeinTheme.textMuted)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -638,7 +820,8 @@ private struct CommitFileRow: View {
                     .fixedSize()
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.leading, 8 + CGFloat(depth) * 14)
+            .padding(.trailing, 8)
             .frame(height: rowHeight)
             .background(
                 RoundedRectangle(cornerRadius: 5.5, style: .continuous)
@@ -654,6 +837,10 @@ private struct CommitFileRow: View {
         .onHover { isHovered = $0 }
         .help(file.path)
         .contextMenu {
+            Button("查看此文件历史") {
+                appState.showFileHistory(relativePath: file.path)
+            }
+            Divider()
             Button("复制相对路径") {
                 appState.copyToClipboard(file.path, label: "已复制路径")
             }
@@ -661,6 +848,11 @@ private struct CommitFileRow: View {
                 appState.copyToClipboard(file.fileName, label: "已复制文件名")
             }
             Divider()
+            if let editor = appState.preferredEditor {
+                Button("在 \(editor.name) 中打开") {
+                    appState.openInPreferredEditor(relativePath: file.path)
+                }
+            }
             Button("在访达中显示") {
                 appState.revealInFinder(relativePath: file.path)
             }

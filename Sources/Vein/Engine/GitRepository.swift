@@ -529,17 +529,18 @@ actor GitRepository {
 
     // MARK: - Diff Loading (Working Tree & Commit)
 
-    func loadWorkingDiff(for file: FileChange, ignoreWhitespace: Bool = false) async throws -> DiffFile {
+    func loadWorkingDiff(for file: FileChange, ignoreWhitespace: Bool = false, contextLines: Int = 3) async throws -> DiffFile {
         if file.kind == .untracked {
             return loadUntrackedDiff(for: file)
         }
 
-        let cacheKey = "work:\(file.isStaged):\(ignoreWhitespace):\(file.path):\(file.additions ?? -1):\(file.deletions ?? -1)"
+        let safeContext = max(0, contextLines)
+        let cacheKey = "work:\(file.isStaged):\(ignoreWhitespace):u\(safeContext):\(file.path):\(file.additions ?? -1):\(file.deletions ?? -1)"
         if let cached = cachedDiff(forKey: cacheKey) {
             return cached
         }
 
-        var args = ["diff", "--no-ext-diff", "--no-color", "--unified=3", "-M"]
+        var args = ["diff", "--no-ext-diff", "--no-color", "--unified=\(safeContext)", "-M"]
         if ignoreWhitespace {
             args.append("-w")
         }
@@ -625,8 +626,9 @@ actor GitRepository {
         return DiffParser.makeUntrackedFileDiff(path: file.path, content: content)
     }
 
-    func loadCommitFileDiff(commitHash: String, file: CommitFileChange, ignoreWhitespace: Bool = false) async throws -> DiffFile {
-        let cacheKey = "commit:\(commitHash):\(ignoreWhitespace):\(file.path)"
+    func loadCommitFileDiff(commitHash: String, file: CommitFileChange, ignoreWhitespace: Bool = false, contextLines: Int = 3) async throws -> DiffFile {
+        let safeContext = max(0, contextLines)
+        let cacheKey = "commit:\(commitHash):\(ignoreWhitespace):u\(safeContext):\(file.path)"
         if let cached = cachedDiff(forKey: cacheKey) {
             return cached
         }
@@ -636,7 +638,7 @@ actor GitRepository {
             "--format=",
             "--no-ext-diff",
             "--no-color",
-            "--unified=3",
+            "--unified=\(safeContext)",
             "-M"
         ]
         if ignoreWhitespace {
@@ -668,6 +670,98 @@ actor GitRepository {
         )
         storeCachedDiff(parsed, forKey: cacheKey)
         return parsed
+    }
+
+    // MARK: - Image Diff Loading (P1-4)
+
+    func loadWorkingImageDiff(for file: FileChange) async -> ImageDiffSnapshot? {
+        guard ImageDiffSnapshot.isSupportedImageExtension(file.fileExtension) else { return nil }
+        let oldLookupPath = file.oldPath ?? file.path
+
+        let oldData: Data?
+        let newData: Data?
+
+        if file.isStaged {
+            if file.kind == .added {
+                oldData = nil
+            } else {
+                oldData = await readGitBlob(spec: "HEAD:\(oldLookupPath)")
+            }
+            if file.kind == .deleted {
+                newData = nil
+            } else {
+                newData = await readGitBlob(spec: ":\(file.path)")
+            }
+        } else {
+            if file.kind == .untracked || file.kind == .added {
+                oldData = nil
+            } else {
+                oldData = await readGitBlob(spec: ":\(oldLookupPath)")
+            }
+            if file.kind == .deleted {
+                newData = nil
+            } else {
+                newData = readWorkingImageData(relativePath: file.path)
+            }
+        }
+
+        let snapshot = ImageDiffSnapshot(path: file.path, oldPath: file.oldPath, oldData: oldData, newData: newData)
+        return snapshot.hasAnyImage ? snapshot : nil
+    }
+
+    func loadCommitImageDiff(commitHash: String, file: CommitFileChange) async -> ImageDiffSnapshot? {
+        let ext = (file.path as NSString).pathExtension.lowercased()
+        guard ImageDiffSnapshot.isSupportedImageExtension(ext) else { return nil }
+        let oldLookupPath = file.oldPath ?? file.path
+
+        let oldData: Data? = file.kind == .added
+            ? nil
+            : await readGitBlob(spec: "\(commitHash)^:\(oldLookupPath)")
+        let newData: Data? = file.kind == .deleted
+            ? nil
+            : await readGitBlob(spec: "\(commitHash):\(file.path)")
+
+        let snapshot = ImageDiffSnapshot(path: file.path, oldPath: file.oldPath, oldData: oldData, newData: newData)
+        return snapshot.hasAnyImage ? snapshot : nil
+    }
+
+    private func readGitBlob(spec: String, maxBytes: Int = 25 * 1024 * 1024) async -> Data? {
+        guard let res = try? await runner.run(
+            ["show", spec],
+            in: rootURL,
+            allowFailure: true,
+            maxStdoutBytes: maxBytes
+        ), res.exitCode == 0, !res.stdoutTruncated, !res.stdout.isEmpty else {
+            return nil
+        }
+        return res.stdout
+    }
+
+    private func readWorkingImageData(relativePath: String, maxBytes: Int64 = 25 * 1024 * 1024) -> Data? {
+        let url = rootURL.appendingPathComponent(relativePath)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64,
+              size > 0, size <= maxBytes else {
+            return nil
+        }
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    func readLastFetchDate() -> Date? {
+        guard let gitDir = gitDirURL else { return nil }
+        let fetchHead = gitDir.appendingPathComponent("FETCH_HEAD")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: fetchHead.path),
+           let modDate = attrs[.modificationDate] as? Date {
+            return modDate
+        }
+        if let commonDir = commonGitDirURL {
+            let commonFetchHead = commonDir.appendingPathComponent("FETCH_HEAD")
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: commonFetchHead.path),
+               let modDate = attrs[.modificationDate] as? Date {
+                return modDate
+            }
+        }
+        return nil
     }
 
     // MARK: - Staging, Unstaging, Discarding, Patch Apply
@@ -702,23 +796,54 @@ actor GitRepository {
     }
 
     func discard(file: FileChange) async throws {
-        if file.kind == .untracked {
-            let fullURL = rootURL.appendingPathComponent(file.path)
-            if FileManager.default.fileExists(atPath: fullURL.path) {
-                try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
+        try await discard(files: [file])
+    }
+
+    func discard(files: [FileChange]) async throws {
+        guard !files.isEmpty else { return }
+
+        var untrackedPaths: [String] = []
+        var stagedAddedPaths: [String] = []
+        var stagedTrackedPaths: [String] = []
+        var unstagedTrackedPaths: [String] = []
+
+        for file in files {
+            if file.kind == .untracked {
+                untrackedPaths.append(file.path)
+            } else if file.isStaged && file.kind == .added {
+                stagedAddedPaths.append(file.path)
+            } else if file.isStaged {
+                stagedTrackedPaths.append(file.path)
+            } else {
+                unstagedTrackedPaths.append(file.path)
             }
-        } else if file.isStaged && file.kind == .added {
-            // P1-5: 已暂存的新增文件在 HEAD 中不存在，不能用 git restore --staged --worktree
-            _ = try await runner.run(["rm", "--cached", "-f", "--", file.path], in: rootURL)
-            let fullURL = rootURL.appendingPathComponent(file.path)
-            if FileManager.default.fileExists(atPath: fullURL.path) {
-                try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
-            }
-        } else if file.isStaged {
-            _ = try await runner.run(["restore", "--staged", "--worktree", "--", file.path], in: rootURL)
-        } else {
-            _ = try await runner.run(["checkout", "--", file.path], in: rootURL)
         }
+
+        if !stagedAddedPaths.isEmpty {
+            _ = try await runner.run(["rm", "--cached", "-f", "--"] + stagedAddedPaths, in: rootURL)
+            for path in stagedAddedPaths {
+                let fullURL = rootURL.appendingPathComponent(path)
+                if FileManager.default.fileExists(atPath: fullURL.path) {
+                    try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
+                }
+            }
+        }
+
+        if !stagedTrackedPaths.isEmpty {
+            _ = try await runner.run(["restore", "--staged", "--worktree", "--"] + stagedTrackedPaths, in: rootURL)
+        }
+
+        if !unstagedTrackedPaths.isEmpty {
+            _ = try await runner.run(["checkout", "--"] + unstagedTrackedPaths, in: rootURL)
+        }
+
+        for path in untrackedPaths {
+            let fullURL = rootURL.appendingPathComponent(path)
+            if FileManager.default.fileExists(atPath: fullURL.path) {
+                try FileManager.default.trashItem(at: fullURL, resultingItemURL: nil)
+            }
+        }
+
         invalidateDiffCache()
     }
 

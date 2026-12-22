@@ -12,34 +12,40 @@ enum VeinTheme {
         }
     }
 
-    static let nsCanvas = dynamic(
-        dark: NSColor(srgbRed: 0.055, green: 0.059, blue: 0.071, alpha: 1),
-        light: NSColor(srgbRed: 0.985, green: 0.986, blue: 0.990, alpha: 1)
+    // P1-5: 3-pane luminance hierarchy (Sidebar -> MidPane -> Canvas)
+    static let nsSidebar = dynamic(
+        dark: NSColor(srgbRed: 0.052, green: 0.056, blue: 0.068, alpha: 1),
+        light: NSColor(srgbRed: 0.935, green: 0.940, blue: 0.952, alpha: 1)
     )
 
-    static let nsSidebar = dynamic(
-        dark: NSColor(srgbRed: 0.075, green: 0.080, blue: 0.096, alpha: 1),
-        light: NSColor(srgbRed: 0.955, green: 0.958, blue: 0.965, alpha: 1)
+    static let nsMidPane = dynamic(
+        dark: NSColor(srgbRed: 0.072, green: 0.077, blue: 0.093, alpha: 1),
+        light: NSColor(srgbRed: 0.962, green: 0.965, blue: 0.974, alpha: 1)
+    )
+
+    static let nsCanvas = dynamic(
+        dark: NSColor(srgbRed: 0.092, green: 0.098, blue: 0.116, alpha: 1),
+        light: NSColor(srgbRed: 0.996, green: 0.997, blue: 1.000, alpha: 1)
     )
 
     static let nsElevated = dynamic(
-        dark: NSColor(srgbRed: 0.106, green: 0.114, blue: 0.137, alpha: 1),
+        dark: NSColor(srgbRed: 0.132, green: 0.141, blue: 0.166, alpha: 1),
         light: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1)
     )
 
     static let nsHover = dynamic(
-        dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.045),
-        light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.04)
+        dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.055),
+        light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.045)
     )
 
     static let nsSelectedRow = dynamic(
-        dark: NSColor(srgbRed: 0.45, green: 0.50, blue: 0.96, alpha: 0.16),
-        light: NSColor(srgbRed: 0.31, green: 0.27, blue: 0.90, alpha: 0.10)
+        dark: NSColor(srgbRed: 0.45, green: 0.50, blue: 0.96, alpha: 0.17),
+        light: NSColor(srgbRed: 0.31, green: 0.27, blue: 0.90, alpha: 0.11)
     )
 
     static let nsHairline = dynamic(
-        dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.075),
-        light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.085)
+        dark: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.115),
+        light: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.110)
     )
 
     static let nsTextPrimary = dynamic(
@@ -48,13 +54,13 @@ enum VeinTheme {
     )
 
     static let nsTextSecondary = dynamic(
-        dark: NSColor(srgbRed: 0.58, green: 0.61, blue: 0.68, alpha: 1),
-        light: NSColor(srgbRed: 0.39, green: 0.42, blue: 0.49, alpha: 1)
+        dark: NSColor(srgbRed: 0.60, green: 0.63, blue: 0.70, alpha: 1),
+        light: NSColor(srgbRed: 0.38, green: 0.41, blue: 0.48, alpha: 1)
     )
 
     static let nsTextMuted = dynamic(
-        dark: NSColor(srgbRed: 0.38, green: 0.41, blue: 0.47, alpha: 1),
-        light: NSColor(srgbRed: 0.56, green: 0.59, blue: 0.65, alpha: 1)
+        dark: NSColor(srgbRed: 0.42, green: 0.45, blue: 0.52, alpha: 1),
+        light: NSColor(srgbRed: 0.54, green: 0.57, blue: 0.64, alpha: 1)
     )
 
     static let nsAccent = dynamic(
@@ -109,7 +115,7 @@ enum VeinTheme {
     )
 
     static let nsHunkHeaderBg = dynamic(
-        dark: NSColor(srgbRed: 0.10, green: 0.115, blue: 0.15, alpha: 1),
+        dark: NSColor(srgbRed: 0.125, green: 0.138, blue: 0.172, alpha: 1),
         light: NSColor(srgbRed: 0.935, green: 0.945, blue: 0.97, alpha: 1)
     )
 
@@ -131,6 +137,7 @@ enum VeinTheme {
     // MARK: - SwiftUI Color Bridges
 
     static let canvas = Color(nsColor: nsCanvas)
+    static let midPane = Color(nsColor: nsMidPane)
     static let sidebar = Color(nsColor: nsSidebar)
     static let elevated = Color(nsColor: nsElevated)
     static let hover = Color(nsColor: nsHover)
@@ -152,6 +159,18 @@ enum VeinTheme {
         case .renamed, .copied: return accent
         case .unmerged: return delText
         }
+    }
+}
+
+/// P1-5: 激活面板顶部 1.5pt 极细焦点指示条
+struct PaneFocusIndicatorBar: View {
+    let isActive: Bool
+
+    var body: some View {
+        Rectangle()
+            .fill(isActive ? VeinTheme.accent.opacity(0.85) : Color.clear)
+            .frame(height: 1.5)
+            .animation(.easeOut(duration: 0.16), value: isActive)
     }
 }
 

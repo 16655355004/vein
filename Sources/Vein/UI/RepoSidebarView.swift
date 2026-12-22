@@ -16,6 +16,8 @@ struct RepoSidebarView: View {
     @State private var expandStashes = true
     @State private var expandSubmodules = false
     @State private var expandedRemoteGroups: Set<String> = ["origin"]
+    @State private var collapsedLocalBranchFolders: Set<String> = []
+    @State private var collapsedRemoteBranchFolders: Set<String> = []
 
     private var query: String {
         filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -33,6 +35,18 @@ struct RepoSidebarView: View {
         let locals = appState.branches.filter { !$0.isRemote }
         guard !query.isEmpty else { return locals }
         return locals.filter { $0.name.lowercased().contains(query) }
+    }
+
+    private var localBranchTreeNodes: [BranchTreeNode] {
+        BranchTreeBuilder.buildTree(from: localBranches, scopeID: "local", compactSingleChildFolders: true)
+    }
+
+    private var localBranchRows: [FlatBranchTreeRow] {
+        BranchTreeBuilder.flatten(
+            localBranchTreeNodes,
+            collapsedFolderIDs: collapsedLocalBranchFolders,
+            forceExpandAll: !query.isEmpty
+        )
     }
 
     private var remoteGroups: [(remote: String, branches: [BranchInfo])] {
@@ -238,6 +252,21 @@ struct RepoSidebarView: View {
                                 .help("不切分支，一键快进更新所有落后的本地分支")
                             }
 
+                            // P1-2: 分支按 `/` 分组 / 扁平列表切换
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    appState.useBranchTreeView.toggle()
+                                }
+                            } label: {
+                                Image(systemName: appState.useBranchTreeView ? "list.bullet.indent" : "list.bullet")
+                                    .font(.system(size: 9.8, weight: .medium))
+                                    .foregroundColor(appState.useBranchTreeView ? VeinTheme.accent : VeinTheme.textMuted)
+                                    .frame(width: 18, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(appState.useBranchTreeView ? "当前：按 / 命名空间分组（点击切换扁平列表）" : "当前：扁平分支列表（点击切换按 / 分组）")
+
                             Button {
                                 appState.newBranchStartPoint = nil
                                 appState.isNewBranchSheetOpen = true
@@ -254,8 +283,41 @@ struct RepoSidebarView: View {
                     }
 
                     if expandBranches {
-                        ForEach(localBranches) { branch in
-                            SidebarBranchRow(branch: branch)
+                        if appState.useBranchTreeView {
+                            ForEach(localBranchRows) { row in
+                                switch row {
+                                case .folder(let depth, let folder, let isCollapsed):
+                                    SidebarBranchFolderRow(
+                                        folder: folder,
+                                        depth: depth,
+                                        baseIndent: 0,
+                                        isCollapsed: isCollapsed,
+                                        onToggleCollapse: {
+                                            toggleBranchFolder(folder.id, isRemote: false)
+                                        },
+                                        onExpandAll: {
+                                            withAnimation(.easeOut(duration: 0.14)) {
+                                                collapsedLocalBranchFolders.removeAll()
+                                            }
+                                        },
+                                        onCollapseAll: {
+                                            withAnimation(.easeOut(duration: 0.14)) {
+                                                collapsedLocalBranchFolders = BranchTreeBuilder.allFolderIDs(in: localBranchTreeNodes)
+                                            }
+                                        }
+                                    )
+                                case .branch(let depth, let displayName, let branch):
+                                    SidebarBranchRow(
+                                        branch: branch,
+                                        displayTitle: displayName,
+                                        indent: CGFloat(depth) * 12
+                                    )
+                                }
+                            }
+                        } else {
+                            ForEach(localBranches) { branch in
+                                SidebarBranchRow(branch: branch)
+                            }
                         }
                     }
 
@@ -317,8 +379,54 @@ struct RepoSidebarView: View {
                             .buttonStyle(.plain)
 
                             if groupOpen {
-                                ForEach(group.branches) { branch in
-                                    SidebarBranchRow(branch: branch, indent: 12)
+                                if appState.useBranchTreeView {
+                                    let remoteNodes = BranchTreeBuilder.buildTree(
+                                        from: group.branches,
+                                        stripPrefix: "\(group.remote)/",
+                                        scopeID: "remote:\(group.remote)",
+                                        compactSingleChildFolders: true
+                                    )
+                                    let remoteRows = BranchTreeBuilder.flatten(
+                                        remoteNodes,
+                                        collapsedFolderIDs: collapsedRemoteBranchFolders,
+                                        forceExpandAll: !query.isEmpty
+                                    )
+                                    ForEach(remoteRows) { row in
+                                        switch row {
+                                        case .folder(let depth, let folder, let isCollapsed):
+                                            SidebarBranchFolderRow(
+                                                folder: folder,
+                                                depth: depth,
+                                                baseIndent: 12,
+                                                isCollapsed: isCollapsed,
+                                                onToggleCollapse: {
+                                                    toggleBranchFolder(folder.id, isRemote: true)
+                                                },
+                                                onExpandAll: {
+                                                    withAnimation(.easeOut(duration: 0.14)) {
+                                                        let ids = BranchTreeBuilder.allFolderIDs(in: remoteNodes)
+                                                        collapsedRemoteBranchFolders.subtract(ids)
+                                                    }
+                                                },
+                                                onCollapseAll: {
+                                                    withAnimation(.easeOut(duration: 0.14)) {
+                                                        let ids = BranchTreeBuilder.allFolderIDs(in: remoteNodes)
+                                                        collapsedRemoteBranchFolders.formUnion(ids)
+                                                    }
+                                                }
+                                            )
+                                        case .branch(let depth, let displayName, let branch):
+                                            SidebarBranchRow(
+                                                branch: branch,
+                                                displayTitle: displayName,
+                                                indent: 12 + CGFloat(depth) * 12
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    ForEach(group.branches) { branch in
+                                        SidebarBranchRow(branch: branch, indent: 12)
+                                    }
                                 }
                             }
                         }
@@ -428,6 +536,24 @@ struct RepoSidebarView: View {
             }
         }
         .background(VeinTheme.sidebar)
+    }
+
+    private func toggleBranchFolder(_ folderID: String, isRemote: Bool) {
+        withAnimation(.easeOut(duration: 0.12)) {
+            if isRemote {
+                if collapsedRemoteBranchFolders.contains(folderID) {
+                    collapsedRemoteBranchFolders.remove(folderID)
+                } else {
+                    collapsedRemoteBranchFolders.insert(folderID)
+                }
+            } else {
+                if collapsedLocalBranchFolders.contains(folderID) {
+                    collapsedLocalBranchFolders.remove(folderID)
+                } else {
+                    collapsedLocalBranchFolders.insert(folderID)
+                }
+            }
+        }
     }
 
     private func emptyHint(_ text: String) -> some View {
@@ -697,14 +823,88 @@ private struct SidebarWorktreeRow: View {
     }
 }
 
+private struct SidebarBranchFolderRow: View {
+    @Environment(\.veinFontScale) private var fontScale
+    let folder: BranchTreeFolder
+    let depth: Int
+    let baseIndent: CGFloat
+    let isCollapsed: Bool
+    let onToggleCollapse: () -> Void
+    let onExpandAll: () -> Void
+    let onCollapseAll: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                .font(.system(size: 8 * fontScale, weight: .bold))
+                .foregroundColor(VeinTheme.textMuted)
+                .frame(width: 10)
+
+            Image(systemName: "folder.fill")
+                .font(.system(size: 10 * fontScale))
+                .foregroundColor(folder.containsCurrent ? VeinTheme.accent.opacity(0.9) : VeinTheme.textMuted.opacity(0.85))
+
+            Text(folder.displayPath)
+                .font(.system(size: 11.4 * fontScale, weight: folder.containsCurrent ? .semibold : .medium))
+                .foregroundColor(folder.containsCurrent ? VeinTheme.textPrimary : VeinTheme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            if isCollapsed && (folder.totalAhead > 0 || folder.totalBehind > 0) {
+                HStack(spacing: 3) {
+                    if folder.totalAhead > 0 {
+                        Text("\(folder.totalAhead)↑")
+                            .foregroundColor(VeinTheme.addText)
+                    }
+                    if folder.totalBehind > 0 {
+                        Text("\(folder.totalBehind)↓")
+                            .foregroundColor(VeinTheme.modText)
+                    }
+                }
+                .font(.system(size: 9.2 * fontScale, weight: .semibold).monospacedDigit())
+            }
+
+            Text("\(folder.branchCount)")
+                .font(.system(size: 9.4 * fontScale, weight: .medium).monospacedDigit())
+                .foregroundColor(VeinTheme.textMuted)
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 0.5)
+                .background(VeinTheme.elevated)
+                .clipShape(Capsule())
+        }
+        .padding(.leading, 10 + baseIndent + CGFloat(depth) * 12)
+        .padding(.trailing, 8)
+        .frame(height: ceil(24 * fontScale))
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? VeinTheme.hover : Color.clear)
+        )
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { onToggleCollapse() }
+        .help("分支分组：\(folder.fullPath)（共 \(folder.branchCount) 个分支）")
+        .contextMenu {
+            Button("展开全部分组", action: onExpandAll)
+            Button("折叠全部分组", action: onCollapseAll)
+        }
+    }
+}
+
 private struct SidebarBranchRow: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.veinFontScale) private var fontScale
     let branch: BranchInfo
+    var displayTitle: String? = nil
     var indent: CGFloat = 0
     @State private var isHovered = false
+    @State private var isMergeDropTargeted = false
 
     private var displayName: String {
+        if let displayTitle { return displayTitle }
         if branch.isRemote, let slash = branch.name.firstIndex(of: "/") {
             return String(branch.name[branch.name.index(after: slash)...])
         }
@@ -861,7 +1061,14 @@ private struct SidebarBranchRow: View {
         .padding(.trailing, 8)
         .frame(height: ceil(26 * fontScale))
         .background {
-            if let activeOp {
+            if isMergeDropTargeted && !branch.isRemote {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(VeinTheme.accent.opacity(0.18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(VeinTheme.accent, lineWidth: 1.5)
+                    )
+            } else if let activeOp {
                 OperationShimmerBackground(color: activeOp.kind.tintColor, cornerRadius: 6)
             } else if let feedback = completionFeedback {
                 let color = feedback.isSuccess ? VeinTheme.addText : VeinTheme.delText
@@ -878,6 +1085,21 @@ private struct SidebarBranchRow: View {
         }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
+        .draggable("vein-branch:\(branch.id)")
+        .dropDestination(for: String.self) { items, _ in
+            guard !branch.isRemote, !appState.isBranchOperationRunning else { return false }
+            guard let payload = items.first, payload.hasPrefix("vein-branch:") else { return false }
+            let sourceID = String(payload.dropFirst("vein-branch:".count))
+            guard let sourceBranch = appState.branches.first(where: { $0.id == sourceID }),
+                  sourceBranch.id != branch.id,
+                  sourceBranch.name != branch.name else {
+                return false
+            }
+            appState.openMergeIntoBranchSheet(source: sourceBranch, suggestedTarget: branch)
+            return true
+        } isTargeted: { targeted in
+            isMergeDropTargeted = !branch.isRemote && targeted
+        }
         .animation(.easeInOut(duration: 0.2), value: activeOp?.id)
         .animation(.easeInOut(duration: 0.2), value: completionFeedback?.id)
         .onHover { isHovered = $0 }

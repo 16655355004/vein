@@ -1,12 +1,15 @@
 import SwiftUI
 import AppKit
 
-/// 包装 NativeDiffView，提供轻量级 ⌘F Diff 内搜索栏（匹配计数、上下跳转、Esc 关闭）与复制反馈。
+/// 包装 NativeDiffView，提供 ⌘F Diff 内搜索栏、⌥↑/⌥↓ 改动块快速跳转、自动折行与复制反馈。
 struct SearchableDiffView: View {
     let diff: DiffFile
     let mode: DiffDisplayMode
     let isInteractive: Bool
+    var softWrap: Bool = false
     @Binding var selectedLineIDs: Set<Int>
+    @Binding var activeHunkIndex: Int
+    @Binding var hunkJumpNonce: Int
     var onStageHunk: ((DiffHunk) -> Void)? = nil
     var onDiscardHunk: ((DiffHunk) -> Void)? = nil
     var onApplySelectedLines: ((DiffHunk) -> Void)? = nil
@@ -29,6 +32,17 @@ struct SearchableDiffView: View {
         guard !matches.isEmpty else { return nil }
         let idx = min(max(0, currentMatchCursor), matches.count - 1)
         return matches[idx]
+    }
+
+    private var hunkHeaderRowIndices: [Int] {
+        NativeDiffView.computeHunkHeaderRowIndices(diff: diff, mode: mode)
+    }
+
+    private var targetHunkRowIndex: Int? {
+        let indices = hunkHeaderRowIndices
+        guard !indices.isEmpty else { return nil }
+        let safeIdx = min(max(0, activeHunkIndex), indices.count - 1)
+        return indices[safeIdx]
     }
 
     var body: some View {
@@ -103,7 +117,7 @@ struct SearchableDiffView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 32)
-                .background(VeinTheme.sidebar.opacity(0.92))
+                .background(VeinTheme.midPane.opacity(0.92))
 
                 Rectangle()
                     .fill(VeinTheme.hairline)
@@ -114,9 +128,12 @@ struct SearchableDiffView: View {
                 diff: diff,
                 mode: mode,
                 isInteractive: isInteractive,
+                softWrap: softWrap,
                 selectedLineIDs: $selectedLineIDs,
                 searchQuery: isSearchPresented ? searchQuery : "",
                 activeMatchRowIndex: isSearchPresented ? activeMatchRowIndex : nil,
+                targetHunkRowIndex: targetHunkRowIndex,
+                hunkJumpNonce: hunkJumpNonce,
                 onStageHunk: onStageHunk,
                 onDiscardHunk: onDiscardHunk,
                 onApplySelectedLines: onApplySelectedLines,
@@ -128,6 +145,7 @@ struct SearchableDiffView: View {
         }
         .onChange(of: diff.id) { _, _ in
             currentMatchCursor = 0
+            activeHunkIndex = 0
         }
         .onAppear {
             installFindShortcutMonitor()
@@ -141,6 +159,13 @@ struct SearchableDiffView: View {
         let count = matchingRowIndices.count
         guard count > 0 else { return }
         currentMatchCursor = (currentMatchCursor + delta + count) % count
+    }
+
+    private func stepHunk(by delta: Int) {
+        let count = diff.hunks.count
+        guard count > 0 else { return }
+        activeHunkIndex = (activeHunkIndex + delta + count) % count
+        hunkJumpNonce += 1
     }
 
     private func closeSearch() {
@@ -164,6 +189,21 @@ struct SearchableDiffView: View {
                 closeSearch()
                 return nil
             }
+            // P1-4: ⌥↑ / ⌥↓ 快速跳转上一处 / 下一处改动块 (Hunk)
+            if mods == [.option], !diff.hunks.isEmpty {
+                if let responder = NSApp.keyWindow?.firstResponder,
+                   responder is NSTextView || responder is NSTextField {
+                    return event
+                }
+                if event.keyCode == 126 { // Option + Up
+                    stepHunk(by: -1)
+                    return nil
+                }
+                if event.keyCode == 125 { // Option + Down
+                    stepHunk(by: 1)
+                    return nil
+                }
+            }
             return event
         }
     }
@@ -177,22 +217,25 @@ struct SearchableDiffView: View {
 }
 
 /// High-performance AppKit NSTableView-backed virtualized Diff Viewer.
-/// Supports both Unified and Split (Side-by-Side) modes, dynamic horizontal scrolling,
-/// syntax highlighting, intra-line diff emphasis, per-hunk actions, interactive line selection,
+/// Supports both Unified and Split (Side-by-Side) modes, optional soft wrap or dynamic horizontal scrolling,
+/// syntax highlighting, intra-line diff emphasis, per-hunk actions, hunk jumping, interactive line selection,
 /// context-menu / ⌘C copy, and inline search highlighting.
 struct NativeDiffView: NSViewRepresentable {
     let diff: DiffFile
     let mode: DiffDisplayMode
     let isInteractive: Bool // true in Working Tree Changes, false in read-only Commit Inspector
+    var softWrap: Bool = false
     @Binding var selectedLineIDs: Set<Int>
     var searchQuery: String = ""
     var activeMatchRowIndex: Int? = nil
+    var targetHunkRowIndex: Int? = nil
+    var hunkJumpNonce: Int = 0
     var onStageHunk: ((DiffHunk) -> Void)? = nil
     var onDiscardHunk: ((DiffHunk) -> Void)? = nil
     var onApplySelectedLines: ((DiffHunk) -> Void)? = nil
     var onCopied: ((String) -> Void)? = nil
 
-    static func buildFlatRows(diff: DiffFile, mode: DiffDisplayMode) -> [FlatRow] {
+    nonisolated static func buildFlatRows(diff: DiffFile, mode: DiffDisplayMode) -> [FlatRow] {
         var built: [FlatRow] = []
         for (hIdx, hunk) in diff.hunks.enumerated() {
             built.append(.hunkHeader(hunk: hunk, isFirst: hIdx == 0))
@@ -205,6 +248,17 @@ struct NativeDiffView: NSViewRepresentable {
             }
         }
         return built
+    }
+
+    nonisolated static func computeHunkHeaderRowIndices(diff: DiffFile, mode: DiffDisplayMode) -> [Int] {
+        let rows = buildFlatRows(diff: diff, mode: mode)
+        var indices: [Int] = []
+        for (idx, row) in rows.enumerated() {
+            if case .hunkHeader = row {
+                indices.append(idx)
+            }
+        }
+        return indices
     }
 
     static func computeMatchingRowIndices(diff: DiffFile, mode: DiffDisplayMode, query: String) -> [Int] {
@@ -231,7 +285,7 @@ struct NativeDiffView: NSViewRepresentable {
         return indices
     }
 
-    private static func pairLinesForSplit(hunk: DiffHunk) -> [FlatRow] {
+    nonisolated private static func pairLinesForSplit(hunk: DiffHunk) -> [FlatRow] {
         var out: [FlatRow] = []
         let lines = hunk.lines
         var i = 0
@@ -272,7 +326,7 @@ struct NativeDiffView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = !softWrap
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
@@ -294,7 +348,6 @@ struct NativeDiffView: NSViewRepresentable {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diffCol"))
         column.resizingMask = []
         tableView.addTableColumn(column)
-        // P0-4: 关闭强制锁定可视宽度，允许超长代码行平滑横向滚动
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
 
         tableView.delegate = context.coordinator
@@ -309,6 +362,9 @@ struct NativeDiffView: NSViewRepresentable {
         context.coordinator.scrollView = scrollView
         context.coordinator.installFrameObserver(on: scrollView.contentView)
         context.coordinator.applyFontScale(context.environment.veinFontScale)
+        context.coordinator.lastSoftWrap = softWrap
+        context.coordinator.lastHunkJumpNonce = hunkJumpNonce
+        context.coordinator.lastActiveHunkRowIndex = targetHunkRowIndex
         context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
 
         return scrollView
@@ -317,9 +373,11 @@ struct NativeDiffView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         scrollView.backgroundColor = VeinTheme.nsCanvas
+        scrollView.hasHorizontalScroller = !softWrap
         context.coordinator.tableView?.backgroundColor = VeinTheme.nsCanvas
 
         let fontScaleChanged = context.coordinator.applyFontScale(context.environment.veinFontScale)
+        let softWrapChanged = context.coordinator.lastSoftWrap != softWrap
         let needsFullReload = context.coordinator.lastDiffID != diff.id ||
                               context.coordinator.lastDiffHash != diff.hashValue ||
                               context.coordinator.lastMode != mode ||
@@ -327,22 +385,33 @@ struct NativeDiffView: NSViewRepresentable {
 
         let searchChanged = context.coordinator.lastSearchQuery != searchQuery ||
                             context.coordinator.lastActiveMatchRowIndex != activeMatchRowIndex
+        let hunkJumpTriggered = context.coordinator.lastHunkJumpNonce != hunkJumpNonce
 
         if needsFullReload {
+            context.coordinator.lastSoftWrap = softWrap
             context.coordinator.lastSearchQuery = searchQuery
             context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
+            context.coordinator.lastHunkJumpNonce = hunkJumpNonce
+            context.coordinator.lastActiveHunkRowIndex = targetHunkRowIndex
             context.coordinator.rebuildRows(diff: diff, mode: mode, selectedIDs: selectedLineIDs)
-        } else if fontScaleChanged {
+        } else if fontScaleChanged || softWrapChanged {
+            context.coordinator.lastSoftWrap = softWrap
             context.coordinator.lastSearchQuery = searchQuery
             context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
-            context.coordinator.reloadForFontChange()
-        } else if context.coordinator.lastSelectedIDs != selectedLineIDs || searchChanged {
+            context.coordinator.lastHunkJumpNonce = hunkJumpNonce
+            context.coordinator.lastActiveHunkRowIndex = targetHunkRowIndex
+            context.coordinator.reloadForLayoutChange()
+        } else if context.coordinator.lastSelectedIDs != selectedLineIDs || searchChanged || hunkJumpTriggered {
             let matchRowChanged = context.coordinator.lastActiveMatchRowIndex != activeMatchRowIndex
             context.coordinator.lastSearchQuery = searchQuery
             context.coordinator.lastActiveMatchRowIndex = activeMatchRowIndex
+            context.coordinator.lastHunkJumpNonce = hunkJumpNonce
+            context.coordinator.lastActiveHunkRowIndex = targetHunkRowIndex
             context.coordinator.updateSelectionState(selectedLineIDs)
-            if matchRowChanged, let targetRow = activeMatchRowIndex {
-                context.coordinator.scrollToRow(targetRow)
+            if hunkJumpTriggered, let targetRow = targetHunkRowIndex {
+                context.coordinator.scrollToRow(targetRow, alignTop: true)
+            } else if matchRowChanged, let targetRow = activeMatchRowIndex {
+                context.coordinator.scrollToRow(targetRow, alignTop: false)
             }
         }
     }
@@ -367,15 +436,20 @@ struct NativeDiffView: NSViewRepresentable {
         var lastDiffHash: Int = 0
         var lastMode: DiffDisplayMode = .unified
         var lastIsInteractive: Bool = false
+        var lastSoftWrap: Bool = false
         var lastSelectedIDs: Set<Int> = []
         var lastSearchQuery: String = ""
         var lastActiveMatchRowIndex: Int? = nil
+        var lastHunkJumpNonce: Int = 0
+        var lastActiveHunkRowIndex: Int? = nil
 
         private var lastClickedLineID: Int?
         private var lastClickedHunkID: Int?
         private var lastFocusedRowIndex: Int?
         private var contextRowIndex: Int = -1
         private var requiredContentWidth: CGFloat = 0
+        private var lastMeasuredWrapWidth: CGFloat = 0
+        private var wrappedRowHeightCache: [Int: CGFloat] = [:]
         private var frameObserver: NSObjectProtocol?
 
         private var language: SyntaxHighlighter.Language = .plain
@@ -403,7 +477,21 @@ struct NativeDiffView: NSViewRepresentable {
                 object: clipView,
                 queue: .main
             ) { [weak self] _ in
-                self?.updateColumnWidth()
+                self?.handleViewportResize()
+            }
+        }
+
+        private func handleViewportResize() {
+            let prevWidth = lastMeasuredWrapWidth
+            updateColumnWidth()
+            if lastSoftWrap, let scrollView {
+                let newWidth = floor(max(scrollView.contentView.bounds.width, 320))
+                if abs(newWidth - prevWidth) > 2 {
+                    lastMeasuredWrapWidth = newWidth
+                    wrappedRowHeightCache.removeAll(keepingCapacity: true)
+                    tableView?.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
+                    tableView?.reloadData()
+                }
             }
         }
 
@@ -417,13 +505,15 @@ struct NativeDiffView: NSViewRepresentable {
             return true
         }
 
-        func reloadForFontChange() {
+        func reloadForLayoutChange() {
             guard let tableView else { return }
             let savedOrigin = scrollView?.contentView.bounds.origin ?? .zero
+            wrappedRowHeightCache.removeAll(keepingCapacity: true)
             recomputeRequiredContentWidth()
             updateColumnWidth()
             tableView.reloadData()
-            scrollView?.contentView.scroll(to: savedOrigin)
+            let targetX: CGFloat = lastSoftWrap ? 0 : savedOrigin.x
+            scrollView?.contentView.scroll(to: NSPoint(x: targetX, y: savedOrigin.y))
             scrollView?.reflectScrolledClipView(scrollView!.contentView)
         }
 
@@ -436,6 +526,7 @@ struct NativeDiffView: NSViewRepresentable {
             lastClickedLineID = nil
             lastClickedHunkID = nil
             lastFocusedRowIndex = nil
+            wrappedRowHeightCache.removeAll(keepingCapacity: true)
             language = SyntaxHighlighter.Language.detect(extension: diff.fileExtension)
 
             self.rows = NativeDiffView.buildFlatRows(diff: diff, mode: mode)
@@ -448,9 +539,12 @@ struct NativeDiffView: NSViewRepresentable {
         }
 
         private func recomputeRequiredContentWidth() {
+            guard !lastSoftWrap else {
+                requiredContentWidth = 0
+                return
+            }
             let attrs: [NSAttributedString.Key: Any] = [.font: codeFont]
             if lastMode == .unified {
-                // 取字符数最长的若干行做精确测量，避免大文件逐行 CoreText 测量开销
                 var candidates: [String] = []
                 var maxCharCount = 0
                 for row in rows {
@@ -495,11 +589,11 @@ struct NativeDiffView: NSViewRepresentable {
         func updateColumnWidth() {
             guard let tableView, let scrollView, let col = tableView.tableColumns.first else { return }
             let viewportW = max(scrollView.contentView.bounds.width, 320)
-            let targetW = max(viewportW, requiredContentWidth)
+            let targetW = lastSoftWrap ? viewportW : max(viewportW, requiredContentWidth)
+            lastMeasuredWrapWidth = floor(viewportW)
             if abs(col.width - targetW) > 1 {
                 col.width = targetW
                 tableView.sizeLastColumnToFit()
-                // sizeLastColumnToFit 在 noColumnAutoresizingStyle 下不会缩小超宽列，确保 frame 同步
                 var frame = tableView.frame
                 if abs(frame.size.width - targetW) > 1 {
                     frame.size.width = targetW
@@ -518,14 +612,15 @@ struct NativeDiffView: NSViewRepresentable {
             }
         }
 
-        func scrollToRow(_ rowIndex: Int) {
+        func scrollToRow(_ rowIndex: Int, alignTop: Bool = false) {
             guard let tableView, let scrollView, rowIndex >= 0 && rowIndex < rows.count else { return }
             let rowRect = tableView.rect(ofRow: rowIndex)
             let visibleHeight = scrollView.contentView.bounds.height
             let maxY = max(0, tableView.bounds.height - visibleHeight)
-            let targetY = min(max(0, rowRect.midY - visibleHeight * 0.4), maxY)
+            let rawY = alignTop ? max(0, rowRect.minY - 4) : (rowRect.midY - visibleHeight * 0.4)
+            let targetY = min(max(0, rawY), maxY)
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
+                ctx.duration = 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: scrollView.contentView.bounds.origin.x, y: targetY))
             }
@@ -543,9 +638,42 @@ struct NativeDiffView: NSViewRepresentable {
             switch rows[row] {
             case .hunkHeader(_, let isFirst):
                 return isFirst ? ceil(34 * fontScale) : ceil(42 * fontScale)
-            case .unifiedLine, .splitPair:
-                return lineH
+            case .unifiedLine(let line, _):
+                guard lastSoftWrap else { return lineH }
+                if let cached = wrappedRowHeightCache[row] { return cached }
+                let colW = max(scrollView?.contentView.bounds.width ?? tableView.bounds.width, 320)
+                let gutterW = ceil(94 * max(1.0, fontScale))
+                let codeX = gutterW + ceil(24 * max(1.0, fontScale * 0.95))
+                let availW = max(120, colW - codeX - 16)
+                let measured = measureWrappedHeight(text: line.text, availableWidth: availW, minHeight: lineH)
+                wrappedRowHeightCache[row] = measured
+                return measured
+            case .splitPair(let left, let right, _):
+                guard lastSoftWrap else { return lineH }
+                if let cached = wrappedRowHeightCache[row] { return cached }
+                let colW = max(scrollView?.contentView.bounds.width ?? tableView.bounds.width, 320)
+                let halfW = floor(colW / 2)
+                let halfGutterW = ceil(46 * max(1.0, fontScale))
+                let availW = max(80, halfW - halfGutterW - 18)
+                let leftH = left.map { measureWrappedHeight(text: $0.text, availableWidth: availW, minHeight: lineH) } ?? lineH
+                let rightH = right.map { measureWrappedHeight(text: $0.text, availableWidth: availW, minHeight: lineH) } ?? lineH
+                let measured = max(leftH, rightH)
+                wrappedRowHeightCache[row] = measured
+                return measured
             }
+        }
+
+        private func measureWrappedHeight(text: String, availableWidth: CGFloat, minHeight: CGFloat) -> CGFloat {
+            let expanded = text.replacingOccurrences(of: "\t", with: "    ")
+            if expanded.isEmpty { return minHeight }
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byCharWrapping
+            let rect = NSString(string: expanded).boundingRect(
+                with: NSSize(width: availableWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: codeFont, .paragraphStyle: style]
+            )
+            return max(minHeight, ceil(rect.height) + ceil(5 * fontScale))
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -569,6 +697,7 @@ struct NativeDiffView: NSViewRepresentable {
                     isFirst: isFirst,
                     isInteractive: parent.isInteractive,
                     isStaged: parent.diff.isStaged,
+                    isHighlightedHunk: lastHunkJumpNonce > 0 && lastActiveHunkRowIndex == row,
                     selectedCount: selectedInHunk,
                     fontScale: fontScale,
                     onPrimaryAction: { [weak self] in
@@ -600,6 +729,7 @@ struct NativeDiffView: NSViewRepresentable {
                     signFont: signFont,
                     fontScale: fontScale,
                     isDark: isDark,
+                    softWrap: lastSoftWrap,
                     isInteractive: parent.isInteractive && (line.kind == .addition || line.kind == .deletion),
                     isSelected: isSelected,
                     isSearchHit: isSearchHit,
@@ -634,6 +764,7 @@ struct NativeDiffView: NSViewRepresentable {
                     gutterFont: gutterFont,
                     fontScale: fontScale,
                     isDark: isDark,
+                    softWrap: lastSoftWrap,
                     isInteractive: parent.isInteractive,
                     leftSelected: leftSel,
                     rightSelected: rightSel,
@@ -811,6 +942,7 @@ private final class DiffTableView: NSTableView {
 
 private final class HunkHeaderCellView: NSTableCellView {
     private let bgView = NSView()
+    private let activeAccentBar = NSView()
     private let topDivider = NSView()
     private let bottomDivider = NSView()
     private let rangeLabel = NSTextField(labelWithString: "")
@@ -834,6 +966,7 @@ private final class HunkHeaderCellView: NSTableCellView {
     private func setupViews() {
         wantsLayer = true
         bgView.wantsLayer = true
+        activeAccentBar.wantsLayer = true
         topDivider.wantsLayer = true
         bottomDivider.wantsLayer = true
 
@@ -852,6 +985,7 @@ private final class HunkHeaderCellView: NSTableCellView {
         discardButton.action = #selector(didTapDiscard)
 
         addSubview(bgView)
+        bgView.addSubview(activeAccentBar)
         bgView.addSubview(topDivider)
         bgView.addSubview(bottomDivider)
         bgView.addSubview(rangeLabel)
@@ -868,6 +1002,7 @@ private final class HunkHeaderCellView: NSTableCellView {
         isFirst: Bool,
         isInteractive: Bool,
         isStaged: Bool,
+        isHighlightedHunk: Bool,
         selectedCount: Int,
         fontScale: CGFloat,
         onPrimaryAction: @escaping () -> Void,
@@ -881,7 +1016,13 @@ private final class HunkHeaderCellView: NSTableCellView {
         rangeLabel.font = NSFont.monospacedSystemFont(ofSize: 11 * fontScale, weight: .medium)
         contextLabel.font = NSFont.monospacedSystemFont(ofSize: 11 * fontScale, weight: .regular)
 
-        bgView.layer?.backgroundColor = VeinTheme.nsHunkHeaderBg.cgColor
+        bgView.layer?.backgroundColor = (
+            isHighlightedHunk
+                ? VeinTheme.nsAccent.withAlphaComponent(0.14)
+                : VeinTheme.nsHunkHeaderBg
+        ).cgColor
+        activeAccentBar.isHidden = !isHighlightedHunk
+        activeAccentBar.layer?.backgroundColor = VeinTheme.nsAccent.cgColor
         topDivider.layer?.backgroundColor = VeinTheme.nsHairline.cgColor
         bottomDivider.layer?.backgroundColor = VeinTheme.nsHairline.cgColor
 
@@ -909,10 +1050,10 @@ private final class HunkHeaderCellView: NSTableCellView {
         let topPad: CGFloat = isFirstHunk ? 0 : 8
         let barHeight = bounds.height - topPad
         bgView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        activeAccentBar.frame = NSRect(x: 0, y: 0, width: 3, height: barHeight)
         topDivider.frame = NSRect(x: 0, y: barHeight - 1, width: bounds.width, height: 1)
         bottomDivider.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
 
-        // 当超长行撑宽列时，将 Hunk 操作按钮固定在视口右侧，避免被推到屏幕外
         let visibleW = enclosingScrollView?.contentView.bounds.width ?? bounds.width
         var rightEdge = min(bounds.width, max(visibleW, 360)) - 12
         let btnH = ceil(21 * max(1.0, fontScale))
@@ -1005,6 +1146,7 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
     private var gutterFont: NSFont = NSFont.monospacedDigitSystemFont(ofSize: 10.8, weight: .regular)
     private var signFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
     private var fontScale: CGFloat = 1.0
+    private var softWrap: Bool = false
     private var isInteractive: Bool = false
     private var isSelectedLine: Bool = false
     private var isSearchHit: Bool = false
@@ -1033,6 +1175,7 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         signFont: NSFont,
         fontScale: CGFloat,
         isDark: Bool,
+        softWrap: Bool,
         isInteractive: Bool,
         isSelected: Bool,
         isSearchHit: Bool,
@@ -1045,6 +1188,7 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         self.gutterFont = gutterFont
         self.signFont = signFont
         self.fontScale = fontScale
+        self.softWrap = softWrap
         self.isInteractive = isInteractive
         self.isSelectedLine = isSelected
         self.isSearchHit = isSearchHit
@@ -1058,7 +1202,6 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
             font: codeFont,
             isDark: isDark
         )
-        // Apply intra-line word highlight spans
         if !line.intraLineRanges.isEmpty && !line.text.contains("\t") {
             let hlColor = line.kind == .addition ? VeinTheme.nsAddIntraBg : VeinTheme.nsDelIntraBg
             let maxLen = attr.length
@@ -1067,6 +1210,11 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
                     attr.addAttribute(.backgroundColor, value: hlColor, range: NSRange(location: span.start, length: span.length))
                 }
             }
+        }
+        if softWrap, attr.length > 0 {
+            let wrapStyle = NSMutableParagraphStyle()
+            wrapStyle.lineBreakMode = .byCharWrapping
+            attr.addAttribute(.paragraphStyle, value: wrapStyle, range: NSRange(location: 0, length: attr.length))
         }
         self.attributedCode = attr
         needsDisplay = true
@@ -1085,7 +1233,6 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
     override func draw(_ dirtyRect: NSRect) {
         guard let line else { return }
 
-        // Row background
         let rowBg: NSColor
         let gutterBg: NSColor
         let sign: String
@@ -1135,7 +1282,6 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
         gutterBg.setFill()
         NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height).fill()
 
-        // Subtle selection or active-search accent bar on left edge
         if isSelectedLine {
             VeinTheme.nsAccent.setFill()
             NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
@@ -1144,11 +1290,9 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
             NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
         }
 
-        // Hairline separating gutter from code
         VeinTheme.nsHairline.setFill()
         NSRect(x: gutterWidth - 1, y: 0, width: 1, height: bounds.height).fill()
 
-        // Line numbers (old & new)
         let numStyle = NSMutableParagraphStyle()
         numStyle.alignment = .right
         let numAttrs: [NSAttributedString.Key: Any] = [
@@ -1157,8 +1301,12 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
             .paragraphStyle: numStyle
         ]
 
+        let singleLineH = ceil(21 * fontScale)
         let numH = ceil(gutterFont.ascender - gutterFont.descender + 2)
-        let numY = (bounds.height - numH) / 2
+        let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
+        let topOffset: CGFloat = softWrap ? max(2, (singleLineH - codeH) / 2) : (bounds.height - codeH) / 2
+        let numY: CGFloat = softWrap ? max(2, (singleLineH - numH) / 2) : (bounds.height - numH) / 2
+
         let colW = floor((gutterWidth - 14) / 2)
         if let oldN = line.oldLineNumber {
             NSString(string: "\(oldN)").draw(in: NSRect(x: 4, y: numY, width: colW, height: numH), withAttributes: numAttrs)
@@ -1167,18 +1315,25 @@ private final class UnifiedDiffLineCellView: NSTableCellView {
             NSString(string: "\(newN)").draw(in: NSRect(x: 8 + colW, y: numY, width: colW, height: numH), withAttributes: numAttrs)
         }
 
-        // +/- sign column
-        let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
-        let codeY = (bounds.height - codeH) / 2
         let signAttrs: [NSAttributedString.Key: Any] = [
             .font: signFont,
             .foregroundColor: signColor
         ]
-        NSString(string: sign).draw(at: NSPoint(x: gutterWidth + 8, y: codeY), withAttributes: signAttrs)
+        NSString(string: sign).draw(at: NSPoint(x: gutterWidth + 8, y: topOffset), withAttributes: signAttrs)
 
-        // Code line
+        let codeX = gutterWidth + ceil(24 * max(1.0, fontScale * 0.95))
         if let attributedCode {
-            attributedCode.draw(at: NSPoint(x: gutterWidth + ceil(24 * max(1.0, fontScale * 0.95)), y: codeY))
+            if softWrap {
+                let codeRect = NSRect(
+                    x: codeX,
+                    y: topOffset,
+                    width: max(80, bounds.width - codeX - 16),
+                    height: max(codeH, bounds.height - topOffset)
+                )
+                attributedCode.draw(with: codeRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            } else {
+                attributedCode.draw(at: NSPoint(x: codeX, y: topOffset))
+            }
         }
     }
 }
@@ -1193,6 +1348,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
     private var codeFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12.2, weight: .regular)
     private var gutterFont: NSFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
     private var fontScale: CGFloat = 1.0
+    private var softWrap: Bool = false
     private var isInteractive: Bool = false
     private var leftSelected: Bool = false
     private var rightSelected: Bool = false
@@ -1223,6 +1379,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
         gutterFont: NSFont,
         fontScale: CGFloat,
         isDark: Bool,
+        softWrap: Bool,
         isInteractive: Bool,
         leftSelected: Bool,
         rightSelected: Bool,
@@ -1237,6 +1394,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
         self.codeFont = codeFont
         self.gutterFont = gutterFont
         self.fontScale = fontScale
+        self.softWrap = softWrap
         self.isInteractive = isInteractive
         self.leftSelected = leftSelected
         self.rightSelected = rightSelected
@@ -1246,8 +1404,8 @@ private final class SplitDiffLineCellView: NSTableCellView {
         self.onFocusRow = onFocusRow
         self.onToggleLine = onToggleLine
 
-        self.leftAttr = left.map { makeAttr(for: $0, language: language, font: codeFont, isDark: isDark) }
-        self.rightAttr = right.map { makeAttr(for: $0, language: language, font: codeFont, isDark: isDark) }
+        self.leftAttr = left.map { makeAttr(for: $0, language: language, font: codeFont, isDark: isDark, softWrap: softWrap) }
+        self.rightAttr = right.map { makeAttr(for: $0, language: language, font: codeFont, isDark: isDark, softWrap: softWrap) }
         needsDisplay = true
     }
 
@@ -1255,7 +1413,8 @@ private final class SplitDiffLineCellView: NSTableCellView {
         for line: DiffLine,
         language: SyntaxHighlighter.Language,
         font: NSFont,
-        isDark: Bool
+        isDark: Bool,
+        softWrap: Bool
     ) -> NSAttributedString {
         let attr = SyntaxHighlighter.highlight(
             line: line.text.replacingOccurrences(of: "\t", with: "    "),
@@ -1269,6 +1428,11 @@ private final class SplitDiffLineCellView: NSTableCellView {
             for span in line.intraLineRanges where span.start >= 0 && span.start + span.length <= maxLen {
                 attr.addAttribute(.backgroundColor, value: hlColor, range: NSRange(location: span.start, length: span.length))
             }
+        }
+        if softWrap, attr.length > 0 {
+            let wrapStyle = NSMutableParagraphStyle()
+            wrapStyle.lineBreakMode = .byCharWrapping
+            attr.addAttribute(.paragraphStyle, value: wrapStyle, range: NSRange(location: 0, length: attr.length))
         }
         return attr
     }
@@ -1312,7 +1476,6 @@ private final class SplitDiffLineCellView: NSTableCellView {
             isSearchHit: rightSearchHit
         )
 
-        // Center hairline divider
         VeinTheme.nsHairline.setFill()
         NSRect(x: midX, y: 0, width: 1, height: bounds.height).fill()
     }
@@ -1323,8 +1486,7 @@ private final class SplitDiffLineCellView: NSTableCellView {
         ctx.clip(to: rect)
 
         guard let line else {
-            // Empty filler pane
-            VeinTheme.nsSidebar.withAlphaComponent(0.55).setFill()
+            VeinTheme.nsMidPane.withAlphaComponent(0.55).setFill()
             rect.fill()
             ctx.restoreGState()
             return
@@ -1377,18 +1539,32 @@ private final class SplitDiffLineCellView: NSTableCellView {
             .paragraphStyle: numStyle
         ]
 
+        let singleLineH = ceil(21 * fontScale)
         let lineNum = isLeft ? line.oldLineNumber : line.newLineNumber
         let numH = ceil(gutterFont.ascender - gutterFont.descender + 2)
+        let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
+        let numY: CGFloat = softWrap ? max(2, (singleLineH - numH) / 2) : (rect.height - numH) / 2
+        let codeY: CGFloat = softWrap ? max(2, (singleLineH - codeH) / 2) : (rect.height - codeH) / 2
+
         if let n = lineNum {
             NSString(string: "\(n)").draw(
-                in: NSRect(x: rect.minX + 4, y: (rect.height - numH) / 2, width: halfGutterWidth - 10, height: numH),
+                in: NSRect(x: rect.minX + 4, y: numY, width: halfGutterWidth - 10, height: numH),
                 withAttributes: numAttrs
             )
         }
 
         if let attr {
-            let codeH = ceil(codeFont.ascender - codeFont.descender + 2)
-            attr.draw(at: NSPoint(x: rect.minX + halfGutterWidth + 10, y: (rect.height - codeH) / 2))
+            if softWrap {
+                let codeRect = NSRect(
+                    x: rect.minX + halfGutterWidth + 10,
+                    y: codeY,
+                    width: max(60, rect.width - halfGutterWidth - 18),
+                    height: max(codeH, rect.height - codeY)
+                )
+                attr.draw(with: codeRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            } else {
+                attr.draw(at: NSPoint(x: rect.minX + halfGutterWidth + 10, y: codeY))
+            }
         }
 
         ctx.restoreGState()

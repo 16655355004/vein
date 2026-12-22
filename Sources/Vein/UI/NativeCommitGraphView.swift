@@ -7,6 +7,8 @@ struct NativeCommitGraphView: NSViewRepresentable {
     let rows: [GraphRowLayout]
     let selectedHash: String?
     let scrollRequestID: Int
+    var uncommittedChangesCount: Int = 0
+    var onSelectUncommitted: (() -> Void)? = nil
     let onSelect: (CommitSummary) -> Void
     let onCopySHA: (CommitSummary) -> Void
     let onCopySubject: (CommitSummary) -> Void
@@ -18,6 +20,30 @@ struct NativeCommitGraphView: NSViewRepresentable {
     let onRevert: (CommitSummary) -> Void
     let onReset: (CommitSummary, ResetMode) -> Void
 
+    /// P2-1: 从作者名提取 1-2 位首字母（中文取首字，英文取首尾词首字母）。
+    static func authorInitials(for name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "?" }
+        if let firstScalar = trimmed.unicodeScalars.first, firstScalar.value >= 0x4E00 && firstScalar.value <= 0x9FFF {
+            return String(trimmed.prefix(1))
+        }
+        let parts = trimmed.split(whereSeparator: { $0.isWhitespace || $0 == "_" || $0 == "-" || $0 == "." })
+        if parts.count >= 2, let a = parts.first?.first, let b = parts.last?.first {
+            return String([a, b]).uppercased()
+        }
+        return String(trimmed.prefix(1)).uppercased()
+    }
+
+    /// P2-1: 基于稳定 FNV-1a 哈希将作者名映射到固定色板索引。
+    static func authorColorIndex(for name: String) -> Int {
+        var hash: UInt64 = 14695981039346656037
+        for byte in name.lowercased().utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return Int(hash % UInt64(max(1, VeinTheme.graphLaneColors.count)))
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
@@ -28,13 +54,13 @@ struct NativeCommitGraphView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = VeinTheme.nsSidebar
+        scrollView.backgroundColor = VeinTheme.nsMidPane
 
         let tableView = NSTableView()
         tableView.headerView = nil
         tableView.intercellSpacing = NSSize(width: 0, height: 0)
         tableView.selectionHighlightStyle = .none
-        tableView.backgroundColor = VeinTheme.nsSidebar
+        tableView.backgroundColor = VeinTheme.nsMidPane
         tableView.style = .plain
         tableView.rowHeight = 46
 
@@ -57,6 +83,7 @@ struct NativeCommitGraphView: NSViewRepresentable {
             rows: rows,
             selectedHash: selectedHash,
             scrollRequestID: scrollRequestID,
+            uncommittedCount: uncommittedChangesCount,
             fontScale: context.environment.veinFontScale,
             isInitialAttach: true
         )
@@ -65,12 +92,13 @@ struct NativeCommitGraphView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        scrollView.backgroundColor = VeinTheme.nsSidebar
-        context.coordinator.tableView?.backgroundColor = VeinTheme.nsSidebar
+        scrollView.backgroundColor = VeinTheme.nsMidPane
+        context.coordinator.tableView?.backgroundColor = VeinTheme.nsMidPane
         context.coordinator.updateData(
             rows: rows,
             selectedHash: selectedHash,
             scrollRequestID: scrollRequestID,
+            uncommittedCount: uncommittedChangesCount,
             fontScale: context.environment.veinFontScale,
             isInitialAttach: false
         )
@@ -82,25 +110,30 @@ struct NativeCommitGraphView: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         var rows: [GraphRowLayout] = []
         var selectedHash: String?
+        var uncommittedCount: Int = 0
         var fontScale: CGFloat = 1.0
         private var lastFingerprint: Int = 0
         private var lastHandledScrollRequestID: Int = 0
         private var contextCommit: CommitSummary?
         private var isSyncingSelection = false
 
+        private var hasUncommittedRow: Bool { uncommittedCount > 0 }
+        private var commitRowOffset: Int { hasUncommittedRow ? 1 : 0 }
+
         init(parent: NativeCommitGraphView) {
             self.parent = parent
         }
 
-        func updateData(rows: [GraphRowLayout], selectedHash: String?, scrollRequestID: Int, fontScale: CGFloat, isInitialAttach: Bool) {
-            let newFingerprint = rows.count ^ (rows.first?.commit.hash.hashValue ?? 0) ^ (rows.last?.commit.hash.hashValue ?? 0)
-            let dataChanged = newFingerprint != lastFingerprint || rows.count != self.rows.count
+        func updateData(rows: [GraphRowLayout], selectedHash: String?, scrollRequestID: Int, uncommittedCount: Int, fontScale: CGFloat, isInitialAttach: Bool) {
+            let newFingerprint = rows.count ^ (rows.first?.commit.hash.hashValue ?? 0) ^ (rows.last?.commit.hash.hashValue ?? 0) ^ (uncommittedCount &* 31)
+            let dataChanged = newFingerprint != lastFingerprint || rows.count != self.rows.count || uncommittedCount != self.uncommittedCount
             let selChanged = selectedHash != self.selectedHash
             let scaleChanged = abs(fontScale - self.fontScale) > 0.001 || isInitialAttach
             let shouldScroll = (scrollRequestID > 0 && scrollRequestID != lastHandledScrollRequestID) || (isInitialAttach && scrollRequestID > 0)
 
             self.rows = rows
             self.selectedHash = selectedHash
+            self.uncommittedCount = uncommittedCount
             self.fontScale = fontScale
             self.lastFingerprint = newFingerprint
             if shouldScroll {
@@ -125,9 +158,10 @@ struct NativeCommitGraphView: NSViewRepresentable {
 
             // P1-2: 同步 NSTableView 选中行以原生支持 ↑/↓ 方向键导航
             if let hash = selectedHash, let idx = rows.firstIndex(where: { $0.commit.hash == hash }) {
-                if tableView.selectedRow != idx {
+                let tableIdx = idx + commitRowOffset
+                if tableView.selectedRow != tableIdx {
                     isSyncingSelection = true
-                    tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                    tableView.selectRowIndexes(IndexSet(integer: tableIdx), byExtendingSelection: false)
                     isSyncingSelection = false
                 }
             } else if tableView.selectedRow != -1 {
@@ -144,8 +178,13 @@ struct NativeCommitGraphView: NSViewRepresentable {
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isSyncingSelection, let tableView else { return }
             let row = tableView.selectedRow
-            guard row >= 0 && row < rows.count else { return }
-            let commit = rows[row].commit
+            if hasUncommittedRow && row == 0 {
+                parent.onSelectUncommitted?()
+                return
+            }
+            let commitIdx = row - commitRowOffset
+            guard commitIdx >= 0 && commitIdx < rows.count else { return }
+            let commit = rows[commitIdx].commit
             if commit.hash != selectedHash {
                 selectedHash = commit.hash
                 parent.onSelect(commit)
@@ -160,7 +199,8 @@ struct NativeCommitGraphView: NSViewRepresentable {
         }
 
         private func scrollToCommit(hash: String) {
-            guard let rowIndex = rows.firstIndex(where: { $0.commit.hash == hash }) else { return }
+            guard let commitIdx = rows.firstIndex(where: { $0.commit.hash == hash }) else { return }
+            let rowIndex = commitIdx + commitRowOffset
             DispatchQueue.main.async { [weak self] in
                 guard let self, let tableView = self.tableView, let scrollView = self.scrollView else { return }
                 guard rowIndex < tableView.numberOfRows else { return }
@@ -185,19 +225,37 @@ struct NativeCommitGraphView: NSViewRepresentable {
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
-            rows.count
+            rows.count + commitRowOffset
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard row < rows.count else { return nil }
+            if hasUncommittedRow && row == 0 {
+                let id = NSUserInterfaceItemIdentifier("UncommittedGraphCell")
+                let cell = (tableView.makeView(withIdentifier: id, owner: self) as? UncommittedGraphCellView)
+                    ?? UncommittedGraphCellView(identifier: id)
+                let targetCol = rows.first?.column ?? 0
+                cell.configure(
+                    changesCount: uncommittedCount,
+                    targetColumn: targetCol,
+                    fontScale: fontScale,
+                    onClick: { [weak self] in
+                        self?.parent.onSelectUncommitted?()
+                    }
+                )
+                return cell
+            }
+
+            let commitIdx = row - commitRowOffset
+            guard commitIdx >= 0 && commitIdx < rows.count else { return nil }
             let id = NSUserInterfaceItemIdentifier("CommitGraphCell")
             let cell = (tableView.makeView(withIdentifier: id, owner: self) as? CommitGraphCellView)
                 ?? CommitGraphCellView(identifier: id)
 
-            let layout = rows[row]
+            let layout = rows[commitIdx]
             cell.configure(
                 layout: layout,
                 isSelected: layout.commit.hash == selectedHash,
+                connectFromUncommittedTop: hasUncommittedRow && commitIdx == 0,
                 fontScale: fontScale,
                 onClick: { [weak self, weak tableView] in
                     if let tableView {
@@ -216,8 +274,10 @@ struct NativeCommitGraphView: NSViewRepresentable {
             menu.removeAllItems()
             guard let tableView else { return }
             let clickedRow = tableView.clickedRow
-            guard clickedRow >= 0 && clickedRow < rows.count else { return }
-            let commit = rows[clickedRow].commit
+            if hasUncommittedRow && clickedRow == 0 { return }
+            let commitIdx = clickedRow - commitRowOffset
+            guard commitIdx >= 0 && commitIdx < rows.count else { return }
+            let commit = rows[commitIdx].commit
             self.contextCommit = commit
 
             let copyItem = NSMenuItem(title: "复制提交哈希 (\(commit.shortHash))", action: #selector(handleCopySHA), keyEquivalent: "")
@@ -294,9 +354,116 @@ struct NativeCommitGraphView: NSViewRepresentable {
 
 // MARK: - Commit Graph AppKit Cell (Direct CoreGraphics Bezier Rails)
 
+private final class UncommittedGraphCellView: NSTableCellView {
+    private var changesCount: Int = 0
+    private var targetColumn: Int = 0
+    private var fontScale: CGFloat = 1.0
+    private var onClick: (() -> Void)?
+
+    private let laneSpacing: CGFloat = 13
+    private let graphLeftPad: CGFloat = 14
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    override var isOpaque: Bool { true }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(changesCount: Int, targetColumn: Int, fontScale: CGFloat, onClick: @escaping () -> Void) {
+        self.changesCount = changesCount
+        self.targetColumn = targetColumn
+        self.fontScale = fontScale
+        self.onClick = onClick
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        VeinTheme.nsMidPane.setFill()
+        bounds.fill()
+
+        let cardRect = bounds.insetBy(dx: 6, dy: 3)
+        VeinTheme.nsModText.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: cardRect, xRadius: 7, yRadius: 7).fill()
+
+        let nodeX = graphLeftPad + CGFloat(targetColumn) * laneSpacing
+        let midY = bounds.height / 2
+        let radius: CGFloat = 4.2
+
+        // Dashed connector downward to HEAD commit
+        ctx.saveGState()
+        ctx.setStrokeColor(VeinTheme.nsModText.withAlphaComponent(0.75).cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.setLineDash(phase: 0, lengths: [3, 2.5])
+        ctx.move(to: CGPoint(x: nodeX, y: midY - radius - 1))
+        ctx.addLine(to: CGPoint(x: nodeX, y: 0))
+        ctx.strokePath()
+
+        // Dashed circle node
+        let dotRect = CGRect(x: nodeX - radius, y: midY - radius, width: radius * 2, height: radius * 2)
+        ctx.setFillColor(VeinTheme.nsMidPane.cgColor)
+        ctx.fillEllipse(in: dotRect.insetBy(dx: -1.5, dy: -1.5))
+        ctx.setLineWidth(1.6)
+        ctx.setLineDash(phase: 0, lengths: [2.5, 2])
+        ctx.strokeEllipse(in: dotRect)
+        ctx.restoreGState()
+
+        let s = fontScale
+        let contentX = max(graphLeftPad + CGFloat(targetColumn + 1) * laneSpacing + 8, 34)
+        let maxRightX = bounds.width - 14
+        let topTextY = bounds.height * 0.52
+        let metaY = max(4, bounds.height * 0.12)
+
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.2 * s, weight: .semibold),
+            .foregroundColor: VeinTheme.nsModText
+        ]
+        let titleStr = NSString(string: "未提交改动")
+        let titleSize = titleStr.size(withAttributes: titleAttrs)
+        titleStr.draw(at: NSPoint(x: contentX, y: topTextY - 1), withAttributes: titleAttrs)
+
+        let badgeText = NSString(string: "\(changesCount) 个文件")
+        let badgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.8 * s, weight: .semibold),
+            .foregroundColor: VeinTheme.nsModText
+        ]
+        let badgeSize = badgeText.size(withAttributes: badgeAttrs)
+        let badgeW = badgeSize.width + 10
+        let badgeH = ceil(15 * s)
+        let badgeX = contentX + titleSize.width + 7
+        if badgeX + badgeW < maxRightX {
+            let badgeRect = NSRect(x: badgeX, y: topTextY - 0.5, width: badgeW, height: badgeH)
+            VeinTheme.nsModText.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: badgeRect, xRadius: 4, yRadius: 4).fill()
+            badgeText.draw(at: NSPoint(x: badgeX + 5, y: topTextY + (badgeH - badgeSize.height) / 2 - 0.5), withAttributes: badgeAttrs)
+        }
+
+        let subStyle = NSMutableParagraphStyle()
+        subStyle.lineBreakMode = .byTruncatingTail
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.6 * s, weight: .regular),
+            .foregroundColor: VeinTheme.nsTextMuted,
+            .paragraphStyle: subStyle
+        ]
+        NSString(string: "点击前往「变更」页查看与提交").draw(
+            in: NSRect(x: contentX, y: metaY, width: max(0, maxRightX - contentX), height: ceil(14 * s)),
+            withAttributes: subAttrs
+        )
+    }
+}
+
 private final class CommitGraphCellView: NSTableCellView {
     private var layoutData: GraphRowLayout?
     private var isSelectedRow: Bool = false
+    private var connectFromUncommittedTop: Bool = false
     private var fontScale: CGFloat = 1.0
     private var onClick: (() -> Void)?
 
@@ -314,9 +481,10 @@ private final class CommitGraphCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(layout: GraphRowLayout, isSelected: Bool, fontScale: CGFloat, onClick: @escaping () -> Void) {
+    func configure(layout: GraphRowLayout, isSelected: Bool, connectFromUncommittedTop: Bool = false, fontScale: CGFloat, onClick: @escaping () -> Void) {
         self.layoutData = layout
         self.isSelectedRow = isSelected
+        self.connectFromUncommittedTop = connectFromUncommittedTop
         self.fontScale = fontScale
         self.onClick = onClick
         needsDisplay = true
@@ -339,7 +507,7 @@ private final class CommitGraphCellView: NSTableCellView {
         guard let layout = layoutData, let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         // Background (always fill full opaque base first to prevent corner artifacts during scroll)
-        VeinTheme.nsSidebar.setFill()
+        VeinTheme.nsMidPane.setFill()
         bounds.fill()
         if isSelectedRow {
             VeinTheme.nsSelectedRow.setFill()
@@ -354,6 +522,19 @@ private final class CommitGraphCellView: NSTableCellView {
         ctx.saveGState()
         ctx.setLineWidth(1.75)
         ctx.setLineCap(.round)
+
+        // 0. Dashed top connector from Uncommitted Changes virtual row
+        if connectFromUncommittedTop {
+            ctx.saveGState()
+            let x = laneX(layout.column)
+            ctx.setStrokeColor(VeinTheme.nsModText.withAlphaComponent(0.75).cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.setLineDash(phase: 0, lengths: [3, 2.5])
+            ctx.move(to: CGPoint(x: x, y: topY))
+            ctx.addLine(to: CGPoint(x: x, y: midY))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
 
         // 1. Pass-through active lanes that don't touch this commit
         let incomingCols = Set(layout.incomingEdges.map { $0.fromColumn })
@@ -412,7 +593,7 @@ private final class CommitGraphCellView: NSTableCellView {
         let dotRect = CGRect(x: nodeX - radius, y: midY - radius, width: radius * 2, height: radius * 2)
 
         // Subtle halo separating node from rails
-        ctx.setFillColor((isSelectedRow ? VeinTheme.nsElevated : VeinTheme.nsSidebar).cgColor)
+        ctx.setFillColor((isSelectedRow ? VeinTheme.nsElevated : VeinTheme.nsMidPane).cgColor)
         ctx.fillEllipse(in: dotRect.insetBy(dx: -1.8, dy: -1.8))
 
         if layout.isMerge {
@@ -472,7 +653,7 @@ private final class CommitGraphCellView: NSTableCellView {
             withAttributes: subjectAttrs
         )
 
-        // Bottom line: author + relative date + short SHA
+        // Bottom line: P2-1 author initial avatar badge + author + relative date + short SHA
         let metaY: CGFloat = max(4, bounds.height * 0.12)
         let metaH: CGFloat = ceil(14 * s)
         let shaAttrs: [NSAttributedString.Key: Any] = [
@@ -483,6 +664,27 @@ private final class CommitGraphCellView: NSTableCellView {
         let shaW = shaStr.size(withAttributes: shaAttrs).width
         shaStr.draw(at: NSPoint(x: maxTopX - shaW, y: metaY), withAttributes: shaAttrs)
 
+        let avatarDiameter = ceil(14 * s)
+        let avatarRect = NSRect(x: contentX, y: metaY + (metaH - avatarDiameter) / 2 - 0.5, width: avatarDiameter, height: avatarDiameter)
+        let avatarColor = laneColor(NativeCommitGraphView.authorColorIndex(for: layout.commit.authorName))
+        avatarColor.withAlphaComponent(0.22).setFill()
+        NSBezierPath(ovalIn: avatarRect).fill()
+
+        let initialStr = NSString(string: NativeCommitGraphView.authorInitials(for: layout.commit.authorName))
+        let initialAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: max(7.5, 8.2 * s), weight: .bold),
+            .foregroundColor: avatarColor
+        ]
+        let initialSize = initialStr.size(withAttributes: initialAttrs)
+        initialStr.draw(
+            at: NSPoint(
+                x: avatarRect.midX - initialSize.width / 2,
+                y: avatarRect.midY - initialSize.height / 2
+            ),
+            withAttributes: initialAttrs
+        )
+
+        let metaTextX = contentX + avatarDiameter + 5
         let metaStyle = NSMutableParagraphStyle()
         metaStyle.lineBreakMode = .byTruncatingTail
         let metaAttrs: [NSAttributedString.Key: Any] = [
@@ -491,9 +693,9 @@ private final class CommitGraphCellView: NSTableCellView {
             .paragraphStyle: metaStyle
         ]
         let metaText = "\(layout.commit.authorName) · \(layout.commit.relativeDate)"
-        let metaW = max(0, maxTopX - shaW - 8 - contentX)
+        let metaW = max(0, maxTopX - shaW - 8 - metaTextX)
         NSString(string: metaText).draw(
-            in: NSRect(x: contentX, y: metaY, width: metaW, height: metaH),
+            in: NSRect(x: metaTextX, y: metaY, width: metaW, height: metaH),
             withAttributes: metaAttrs
         )
     }

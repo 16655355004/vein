@@ -28,6 +28,71 @@ enum DiffDisplayMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum DiffContextMode: Int, CaseIterable, Identifiable {
+    case compact = 3
+    case expanded = 10
+    case full = 99999
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .compact: return "3 行"
+        case .expanded: return "10 行"
+        case .full: return "全文"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .compact: return "3行"
+        case .expanded: return "10行"
+        case .full: return "全文"
+        }
+    }
+
+    var unifiedArg: String {
+        "--unified=\(rawValue)"
+    }
+}
+
+enum ActiveWorkspacePane: Equatable {
+    case sidebar
+    case middle
+    case detail
+}
+
+struct ImageDiffSnapshot: Equatable {
+    let path: String
+    let oldPath: String?
+    let oldData: Data?
+    let newData: Data?
+
+    var hasAnyImage: Bool {
+        oldData != nil || newData != nil
+    }
+
+    static let supportedExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "bmp", "tiff", "tif", "ico", "svg"
+    ]
+
+    static func isSupportedImageExtension(_ ext: String) -> Bool {
+        supportedExtensions.contains(ext.lowercased())
+    }
+
+    static func formattedByteSize(_ byteCount: Int) -> String {
+        if byteCount < 1024 {
+            return "\(byteCount) B"
+        }
+        let kb = Double(byteCount) / 1024.0
+        if kb < 1024.0 {
+            return String(format: "%.1f KB", kb)
+        }
+        let mb = kb / 1024.0
+        return String(format: "%.2f MB", mb)
+    }
+}
+
 enum AppAppearance: String, CaseIterable, Identifiable {
     case system
     case dark

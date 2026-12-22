@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 enum PendingDestructiveAction: Identifiable {
+    case discardFiles([FileChange], scopeLabel: String?)
     case discardHunk(DiffHunk, fileName: String)
     case forceDeleteBranch(BranchInfo)
     case deleteTag(TagInfo)
@@ -10,6 +11,7 @@ enum PendingDestructiveAction: Identifiable {
 
     var id: String {
         switch self {
+        case .discardFiles(let files, let scope): return "discard-files:\(scope ?? ""):\(files.map(\.id).joined(separator: ","))"
         case .discardHunk(let hunk, let fileName): return "discard-hunk:\(fileName):\(hunk.id)"
         case .forceDeleteBranch(let branch): return "force-delete-branch:\(branch.id)"
         case .deleteTag(let tag): return "delete-tag:\(tag.id)"
@@ -20,6 +22,14 @@ enum PendingDestructiveAction: Identifiable {
 
     var title: String {
         switch self {
+        case .discardFiles(let files, let scopeLabel):
+            if let scopeLabel, !scopeLabel.isEmpty {
+                return "确认放弃目录「\(scopeLabel)」下 \(files.count) 个文件的改动？"
+            }
+            if files.count == 1, let single = files.first {
+                return "确认放弃 \(single.fileName) 的改动？"
+            }
+            return "确认放弃所选 \(files.count) 个文件的改动？"
         case .discardHunk(_, let fileName):
             return "确认放弃 \(fileName) 中的此改动块？"
         case .forceDeleteBranch(let branch):
@@ -35,6 +45,8 @@ enum PendingDestructiveAction: Identifiable {
 
     var confirmButtonTitle: String {
         switch self {
+        case .discardFiles(let files, _):
+            return files.count > 1 ? "放弃全部 \(files.count) 个文件" : "放弃改动"
         case .discardHunk: return "放弃此改动块"
         case .forceDeleteBranch: return "强制删除 (-D)"
         case .deleteTag: return "删除标签"
@@ -45,6 +57,12 @@ enum PendingDestructiveAction: Identifiable {
 
     var message: String {
         switch self {
+        case .discardFiles(let files, _):
+            let untrackedCount = files.filter { $0.kind == .untracked }.count
+            let previewPaths = files.prefix(5).map(\.path).joined(separator: "\n")
+            let overflow = files.count > 5 ? "\n… 等共 \(files.count) 个文件" : ""
+            let untrackedNote = untrackedCount > 0 ? "（其中 \(untrackedCount) 个未跟踪文件将移至废纸篓）" : ""
+            return "已跟踪文件的未提交修改将被永久还原且无法恢复\(untrackedNote)：\n\(previewPaths)\(overflow)"
         case .discardHunk(let hunk, _):
             return "将永久撤销该改动块（\(hunk.header)）中未暂存的修改，无法通过撤销恢复。"
         case .forceDeleteBranch(let branch):
@@ -96,10 +114,39 @@ final class AppState: ObservableObject, Identifiable {
     @Published var currentRepo: RepositoryInfo?
     @Published var activeTab: AppTab = .changes
     @Published var diffDisplayMode: DiffDisplayMode = .unified
+    @Published var useFileTreeView: Bool = true {
+        didSet {
+            UserDefaults.standard.set(useFileTreeView, forKey: Self.useFileTreeViewKey)
+        }
+    }
+    @Published var useBranchTreeView: Bool = true {
+        didSet {
+            UserDefaults.standard.set(useBranchTreeView, forKey: Self.useBranchTreeViewKey)
+        }
+    }
     @Published var ignoreWhitespace: Bool = false {
         didSet {
             UserDefaults.standard.set(ignoreWhitespace, forKey: Self.ignoreWhitespaceKey)
             reloadVisibleDiffs()
+        }
+    }
+    @Published var diffSoftWrap: Bool = false {
+        didSet {
+            UserDefaults.standard.set(diffSoftWrap, forKey: Self.diffSoftWrapKey)
+        }
+    }
+    @Published var diffContextMode: DiffContextMode = .compact {
+        didSet {
+            UserDefaults.standard.set(diffContextMode.rawValue, forKey: Self.diffContextModeKey)
+            reloadVisibleDiffs()
+        }
+    }
+    @Published var activePane: ActiveWorkspacePane = .middle
+    @Published var lastFetchDate: Date? = nil
+    @Published var installedEditors: [ExternalEditor] = []
+    @Published var preferredEditorID: String = "" {
+        didSet {
+            UserDefaults.standard.set(preferredEditorID, forKey: Self.preferredEditorKey)
         }
     }
     @Published var pullStrategy: PullStrategy = .rebase {
@@ -136,6 +183,7 @@ final class AppState: ObservableObject, Identifiable {
     @Published var changesFileFilter: String = ""
     @Published var selectedFile: FileChange?
     @Published var currentWorkingDiff: DiffFile?
+    @Published var currentWorkingImageDiff: ImageDiffSnapshot?
     @Published var currentConflictDoc: ConflictDocument?
     @Published var selectedDiffLineIDs: Set<Int> = []
     @Published var commitMessage: String = ""
@@ -159,6 +207,7 @@ final class AppState: ObservableObject, Identifiable {
     @Published var selectedCommitDetail: CommitDetail?
     @Published var selectedCommitFile: CommitFileChange?
     @Published var currentCommitDiff: DiffFile?
+    @Published var currentCommitImageDiff: ImageDiffSnapshot?
 
     // MARK: - Overlays & Feedback
     @Published var isCommandPaletteOpen: Bool = false
@@ -268,9 +317,32 @@ final class AppState: ObservableObject, Identifiable {
     }
 
     private static let diffModeKey = "com.vein.diffDisplayMode"
+    private static let useFileTreeViewKey = "com.vein.useFileTreeView"
+    private static let useBranchTreeViewKey = "com.vein.useBranchTreeView"
     private static let autoPushKey = "com.vein.autoPushAfterCommit"
     private static let pullStrategyKey = "com.vein.pullStrategy"
     private static let ignoreWhitespaceKey = "com.vein.ignoreWhitespace"
+    private static let diffSoftWrapKey = "com.vein.diffSoftWrap"
+    private static let diffContextModeKey = "com.vein.diffContextMode"
+    private static let preferredEditorKey = "com.vein.preferredEditorBundleID"
+
+    var preferredEditor: ExternalEditor? {
+        ExternalEditorService.resolvePreferredEditor(savedBundleID: preferredEditorID, installed: installedEditors)
+    }
+
+    var statusBarLineTotals: (additions: Int, deletions: Int) {
+        var adds = 0
+        var dels = 0
+        for f in status.staged {
+            adds += f.additions ?? 0
+            dels += f.deletions ?? 0
+        }
+        for f in status.unstaged {
+            adds += f.additions ?? 0
+            dels += f.deletions ?? 0
+        }
+        return (adds, dels)
+    }
 
     init(
         sharedUpdater: AppUpdaterService? = nil,
@@ -302,11 +374,29 @@ final class AppState: ObservableObject, Identifiable {
            let parsed = DiffDisplayMode(rawValue: rawMode) {
             self.diffDisplayMode = parsed
         }
+        if UserDefaults.standard.object(forKey: Self.useFileTreeViewKey) != nil {
+            self.useFileTreeView = UserDefaults.standard.bool(forKey: Self.useFileTreeViewKey)
+        } else {
+            self.useFileTreeView = true
+        }
+        if UserDefaults.standard.object(forKey: Self.useBranchTreeViewKey) != nil {
+            self.useBranchTreeView = UserDefaults.standard.bool(forKey: Self.useBranchTreeViewKey)
+        } else {
+            self.useBranchTreeView = true
+        }
         if let rawStrategy = UserDefaults.standard.string(forKey: Self.pullStrategyKey),
            let parsed = PullStrategy(rawValue: rawStrategy) {
             self.pullStrategy = parsed
         }
         self.ignoreWhitespace = UserDefaults.standard.bool(forKey: Self.ignoreWhitespaceKey)
+        self.diffSoftWrap = UserDefaults.standard.bool(forKey: Self.diffSoftWrapKey)
+        let savedCtx = UserDefaults.standard.integer(forKey: Self.diffContextModeKey)
+        if let parsedCtx = DiffContextMode(rawValue: savedCtx) {
+            self.diffContextMode = parsedCtx
+        }
+        self.installedEditors = ExternalEditorService.detectInstalledEditors()
+        let savedEditor = UserDefaults.standard.string(forKey: Self.preferredEditorKey) ?? ""
+        self.preferredEditorID = ExternalEditorService.resolvePreferredEditor(savedBundleID: savedEditor, installed: self.installedEditors)?.id ?? ""
         self.autoPushAfterCommit = UserDefaults.standard.bool(forKey: Self.autoPushKey)
     }
 
@@ -373,12 +463,15 @@ final class AppState: ObservableObject, Identifiable {
         changesFileFilter = ""
         selectedFile = nil
         currentWorkingDiff = nil
+        currentWorkingImageDiff = nil
         currentConflictDoc = nil
         selectedDiffLineIDs = []
         selectedCommit = nil
         selectedCommitDetail = nil
         selectedCommitFile = nil
         currentCommitDiff = nil
+        currentCommitImageDiff = nil
+        lastFetchDate = nil
         historySearch = ""
         historySearchScope = .message
         historyRefFilter = nil
@@ -492,6 +585,7 @@ final class AppState: ObservableObject, Identifiable {
                 self.stashes = newStashes
                 self.tags = newTags
                 self.submodules = newSubmodules
+                self.lastFetchDate = await repo.readLastFetchDate()
                 self.isLoadingStatus = false
 
                 self.reconcileSelectedFile()
@@ -693,6 +787,7 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = repository else { return }
         workingDiffTask?.cancel()
         let ignoreWS = ignoreWhitespace
+        let ctxLines = diffContextMode.rawValue
         workingDiffTask = Task { [weak self] in
             guard let self else { return }
             if file.kind == .unmerged {
@@ -703,14 +798,22 @@ final class AppState: ObservableObject, Identifiable {
                 self.currentConflictDoc = nil
             }
             do {
-                let diff = try await repo.loadWorkingDiff(for: file, ignoreWhitespace: ignoreWS)
+                let diff = try await repo.loadWorkingDiff(for: file, ignoreWhitespace: ignoreWS, contextLines: ctxLines)
                 try Task.checkCancellation()
                 self.currentWorkingDiff = diff
                 self.selectedDiffLineIDs = []
+                if ImageDiffSnapshot.isSupportedImageExtension(file.fileExtension) && (diff.isBinary || file.fileExtension == "svg") {
+                    let imgSnap = await repo.loadWorkingImageDiff(for: file)
+                    guard !Task.isCancelled else { return }
+                    self.currentWorkingImageDiff = imgSnap
+                } else {
+                    self.currentWorkingImageDiff = nil
+                }
             } catch is CancellationError {
                 // superseded
             } catch {
                 self.currentWorkingDiff = .empty(path: file.path, isStaged: file.isStaged)
+                self.currentWorkingImageDiff = nil
             }
         }
     }
@@ -734,6 +837,7 @@ final class AppState: ObservableObject, Identifiable {
                 } else {
                     self.selectedCommitFile = nil
                     self.currentCommitDiff = nil
+                    self.currentCommitImageDiff = nil
                 }
             } catch is CancellationError {
                 // superseded
@@ -748,16 +852,26 @@ final class AppState: ObservableObject, Identifiable {
         commitDiffTask?.cancel()
         guard let repo = repository else { return }
         let ignoreWS = ignoreWhitespace
+        let ctxLines = diffContextMode.rawValue
+        let ext = (file.path as NSString).pathExtension.lowercased()
         commitDiffTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let diff = try await repo.loadCommitFileDiff(commitHash: file.commitHash, file: file, ignoreWhitespace: ignoreWS)
+                let diff = try await repo.loadCommitFileDiff(commitHash: file.commitHash, file: file, ignoreWhitespace: ignoreWS, contextLines: ctxLines)
                 try Task.checkCancellation()
                 self.currentCommitDiff = diff
+                if ImageDiffSnapshot.isSupportedImageExtension(ext) && (diff.isBinary || ext == "svg") {
+                    let imgSnap = await repo.loadCommitImageDiff(commitHash: file.commitHash, file: file)
+                    guard !Task.isCancelled else { return }
+                    self.currentCommitImageDiff = imgSnap
+                } else {
+                    self.currentCommitImageDiff = nil
+                }
             } catch is CancellationError {
                 // superseded
             } catch {
                 self.currentCommitDiff = .empty(path: file.path, isStaged: false)
+                self.currentCommitImageDiff = nil
             }
         }
     }
@@ -765,11 +879,20 @@ final class AppState: ObservableObject, Identifiable {
     // MARK: - Staging, Unstaging, Hunk & Line Actions
 
     func stageFile(_ file: FileChange) {
+        stageFiles([file])
+    }
+
+    func stageFiles(_ files: [FileChange]) {
         guard let repo = repository else { return }
+        let paths = Array(Set(files.map(\.path))).sorted()
+        guard !paths.isEmpty else { return }
         Task {
             do {
-                try await repo.stage(paths: [file.path])
+                try await repo.stage(paths: paths)
                 refreshAll(includeCommits: false, silent: true)
+                if paths.count > 1 {
+                    showToast("已暂存 \(paths.count) 个文件")
+                }
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -777,11 +900,20 @@ final class AppState: ObservableObject, Identifiable {
     }
 
     func unstageFile(_ file: FileChange) {
+        unstageFiles([file])
+    }
+
+    func unstageFiles(_ files: [FileChange]) {
         guard let repo = repository else { return }
+        let paths = Array(Set(files.map(\.path))).sorted()
+        guard !paths.isEmpty else { return }
         Task {
             do {
-                try await repo.unstage(paths: [file.path])
+                try await repo.unstage(paths: paths)
                 refreshAll(includeCommits: false, silent: true)
+                if paths.count > 1 {
+                    showToast("已取消暂存 \(paths.count) 个文件")
+                }
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -818,6 +950,15 @@ final class AppState: ObservableObject, Identifiable {
         filePendingDiscard = file
     }
 
+    func requestDiscardFiles(_ files: [FileChange], scopeLabel: String? = nil) {
+        guard !files.isEmpty else { return }
+        if files.count == 1 && scopeLabel == nil, let single = files.first {
+            filePendingDiscard = single
+            return
+        }
+        pendingDestructiveAction = .discardFiles(files, scopeLabel: scopeLabel)
+    }
+
     func executeDiscard(_ file: FileChange) {
         guard let repo = repository else { return }
         filePendingDiscard = nil
@@ -826,6 +967,23 @@ final class AppState: ObservableObject, Identifiable {
                 try await repo.discard(file: file)
                 refreshAll(includeCommits: false, silent: true)
                 showToast("已放弃 \(file.fileName) 的改动")
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func executeDiscardFiles(_ files: [FileChange]) {
+        guard let repo = repository, !files.isEmpty else { return }
+        Task {
+            do {
+                try await repo.discard(files: files)
+                refreshAll(includeCommits: false, silent: true)
+                if files.count == 1, let single = files.first {
+                    showToast("已放弃 \(single.fileName) 的改动")
+                } else {
+                    showToast("已放弃 \(files.count) 个文件的改动")
+                }
             } catch {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -877,6 +1035,8 @@ final class AppState: ObservableObject, Identifiable {
         guard let action = pendingDestructiveAction else { return }
         pendingDestructiveAction = nil
         switch action {
+        case .discardFiles(let files, _):
+            executeDiscardFiles(files)
         case .discardHunk(let hunk, _):
             discardHunk(hunk)
         case .forceDeleteBranch(let branch):
@@ -958,20 +1118,47 @@ final class AppState: ObservableObject, Identifiable {
             return
         }
 
-        let amend = isAmend
+        executeCommitFlow(repo: repo, message: trimmed, stageAllFirst: false, amend: isAmend)
+    }
+
+    /// P1-3: 暂存区为空且有未暂存改动时，一键「暂存并提交」（支持联动自动推送）。
+    func stageAllAndCommit() {
+        guard let repo = repository else { return }
+        let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请先输入提交说明", isError: true)
+            return
+        }
+        guard status.hasChanges else {
+            showToast("当前工作区没有可提交的改动", isError: true)
+            return
+        }
+
+        executeCommitFlow(repo: repo, message: trimmed, stageAllFirst: true, amend: false)
+    }
+
+    private func executeCommitFlow(repo: GitRepository, message: String, stageAllFirst: Bool, amend: Bool) {
         let shouldAutoPush = autoPushAfterCommit
         let branchName = status.branchName
         let hasUpstream = status.upstream != nil
         Task {
             do {
-                try await repo.commit(message: trimmed, amend: amend)
+                if stageAllFirst {
+                    try await repo.stageAll()
+                }
+                try await repo.commit(message: message, amend: amend)
                 self.commitMessage = ""
                 self.isAmend = false
                 refreshAll(includeCommits: true, silent: true)
 
+                let baseSuccessMsg = amend ? "已修订上一次提交" : (stageAllFirst ? "已暂存并提交" : "提交成功")
+                let pushSuccessMsg = amend
+                    ? "已修订并推送到 \(branchName)"
+                    : (stageAllFirst ? "已暂存、提交并推送到 \(branchName)" : "已提交并推送到 \(branchName)")
+
                 if shouldAutoPush {
                     guard !self.isSyncing else {
-                        showToast(amend ? "已修订上一次提交" : "提交成功")
+                        showToast(baseSuccessMsg)
                         return
                     }
                     self.isSyncing = true
@@ -991,7 +1178,7 @@ final class AppState: ObservableObject, Identifiable {
                             feedbackLabel: "已推送"
                         )
                         self.isSyncing = false
-                        showToast(amend ? "已修订并推送到 \(branchName)" : "已提交并推送到 \(branchName)")
+                        showToast(pushSuccessMsg)
                     } catch {
                         await finishOperation(
                             op,
@@ -1003,7 +1190,7 @@ final class AppState: ObservableObject, Identifiable {
                         showToast("提交成功，但推送失败：\(error.localizedDescription)", isError: true)
                     }
                 } else {
-                    showToast(amend ? "已修订上一次提交" : "提交成功")
+                    showToast(baseSuccessMsg)
                 }
             } catch {
                 showToast(error.localizedDescription, isError: true)
@@ -1162,6 +1349,7 @@ final class AppState: ObservableObject, Identifiable {
             defer { isSyncing = false }
             do {
                 try await repo.fetch()
+                self.lastFetchDate = Date()
                 refreshAll(includeCommits: true, silent: true)
                 await finishOperation(op, isSuccess: true)
                 showToast("已获取远程更新")
@@ -2132,6 +2320,50 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = currentRepo else { return }
         let url = relativePath.map { repo.url.appendingPathComponent($0) } ?? repo.url
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// P2-2: 使用首选本机 IDE 打开仓库目录或指定文件。
+    func openInPreferredEditor(relativePath: String? = nil) {
+        guard let repo = currentRepo else { return }
+        let targetURL = relativePath.map { repo.url.appendingPathComponent($0) } ?? repo.url
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            showToast("路径不存在：\(targetURL.lastPathComponent)", isError: true)
+            return
+        }
+        if let editor = preferredEditor {
+            ExternalEditorService.open(urls: [targetURL], with: editor) { [weak self] error in
+                if let error {
+                    Task { @MainActor [weak self] in
+                        self?.showToast("无法在 \(editor.name) 中打开：\(error.localizedDescription)", isError: true)
+                    }
+                }
+            }
+        } else if let relativePath {
+            openFileInDefaultApp(relativePath: relativePath)
+        } else {
+            revealInFinder()
+        }
+    }
+
+    /// P2-2: 跳转到历史视图并按路径筛选，直接查看单文件提交历史（File History）。
+    func showFileHistory(relativePath: String) {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        activeTab = .history
+        activePane = .middle
+        historyRefFilter = nil
+        showAllBranches = true
+        historySearchScope = .path
+        historySearch = trimmed
+        Task {
+            await reloadCommits(silent: false)
+            if let detail = selectedCommitDetail,
+               let matchedFile = detail.files.first(where: { $0.path == trimmed }) {
+                selectCommitFile(matchedFile)
+            }
+        }
+        let fileName = (trimmed as NSString).lastPathComponent
+        showToast("正在查看 \(fileName) 的提交历史")
     }
 
     func openInTerminal() {

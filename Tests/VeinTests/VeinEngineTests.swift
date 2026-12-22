@@ -682,4 +682,247 @@ final class VeinEngineTests: XCTestCase {
             // Expected controlled error without SIGPIPE crash
         }
     }
+
+    func testFileTreeBuilderCompactionSortingAndFlattening() {
+        let files = [
+            FileChange(path: "README.md", oldPath: nil, kind: .modified, isStaged: false, additions: 2, deletions: 1),
+            FileChange(path: "Sources/Vein/UI/ChangesView.swift", oldPath: nil, kind: .modified, isStaged: false, additions: 20, deletions: 5),
+            FileChange(path: "Sources/Vein/UI/HistoryView.swift", oldPath: nil, kind: .added, isStaged: false, additions: 10, deletions: 0),
+            FileChange(path: "Sources/Vein/Engine/FileTreeBuilder.swift", oldPath: nil, kind: .untracked, isStaged: false, additions: 50, deletions: 0)
+        ]
+
+        let tree = FileTreeBuilder.buildTree(from: files, compactSingleChildFolders: true)
+        // Top level: compacted "Sources/Vein" folder first, then root file "README.md"
+        XCTAssertEqual(tree.count, 2)
+        guard case .folder(let veinFolder) = tree[0] else {
+            return XCTFail("Expected compacted Sources/Vein folder first")
+        }
+        XCTAssertEqual(veinFolder.displayPath, "Sources/Vein")
+        XCTAssertEqual(veinFolder.fullPath, "Sources/Vein")
+        XCTAssertEqual(veinFolder.fileCount, 3)
+        XCTAssertEqual(veinFolder.totalAdditions, 80)
+        XCTAssertEqual(veinFolder.totalDeletions, 5)
+        XCTAssertEqual(veinFolder.children.count, 2) // Engine, UI
+
+        guard case .file(let readme) = tree[1] else {
+            return XCTFail("Expected root README.md after folders")
+        }
+        XCTAssertEqual(readme.fileName, "README.md")
+
+        // Flattening with all expanded
+        let expandedRows = FileTreeBuilder.flatten(tree, collapsedPaths: [], forceExpandAll: false)
+        XCTAssertEqual(expandedRows.count, 7) // Sources/Vein, Engine, FileTreeBuilder, UI, ChangesView, HistoryView, README
+        let visibleExpanded = FileTreeBuilder.visibleFiles(from: expandedRows)
+        XCTAssertEqual(visibleExpanded.map(\.fileName), ["FileTreeBuilder.swift", "ChangesView.swift", "HistoryView.swift", "README.md"])
+
+        // Collapsing Sources/Vein/UI hides its 2 files
+        let collapsedRows = FileTreeBuilder.flatten(tree, collapsedPaths: ["Sources/Vein/UI"], forceExpandAll: false)
+        let visibleCollapsed = FileTreeBuilder.visibleFiles(from: collapsedRows)
+        XCTAssertEqual(visibleCollapsed.map(\.fileName), ["FileTreeBuilder.swift", "README.md"])
+
+        // forceExpandAll (search active) overrides collapsedPaths
+        let forcedRows = FileTreeBuilder.flatten(tree, collapsedPaths: ["Sources/Vein/UI"], forceExpandAll: true)
+        XCTAssertEqual(FileTreeBuilder.visibleFiles(from: forcedRows).count, 4)
+    }
+
+    func testBatchDiscardFilesHandlesMixedStates() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vein-batch-discard-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try await GitRepository.initRepository(at: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.name", "Vein Tester"], in: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.email", "test@vein.app"], in: tmpDir)
+
+        let trackedA = tmpDir.appendingPathComponent("a.swift")
+        let trackedB = tmpDir.appendingPathComponent("b.swift")
+        try "v1\n".write(to: trackedA, atomically: true, encoding: .utf8)
+        try "v1\n".write(to: trackedB, atomically: true, encoding: .utf8)
+
+        let repo = GitRepository(rootURL: tmpDir)
+        try await repo.stageAll()
+        try await repo.commit(message: "init", amend: false)
+
+        // Modify both tracked files and add an untracked file
+        try "v2\n".write(to: trackedA, atomically: true, encoding: .utf8)
+        try "v2\n".write(to: trackedB, atomically: true, encoding: .utf8)
+        let untracked = tmpDir.appendingPathComponent("temp.txt")
+        try "scratch\n".write(to: untracked, atomically: true, encoding: .utf8)
+
+        let statusBefore = try await repo.loadStatus()
+        XCTAssertEqual(statusBefore.unstaged.count, 3)
+
+        try await repo.discard(files: statusBefore.unstaged)
+
+        let statusAfter = try await repo.loadStatus()
+        XCTAssertTrue(statusAfter.unstaged.isEmpty)
+        XCTAssertTrue(statusAfter.staged.isEmpty)
+        XCTAssertEqual(try String(contentsOf: trackedA, encoding: .utf8), "v1\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: untracked.path))
+    }
+
+    func testBranchTreeBuilderNamespaceGroupingAndRemotePrefixStrip() {
+        let localBranches = [
+            BranchInfo(name: "main", fullName: "refs/heads/main", isRemote: false, isCurrent: false, upstream: "origin/main", commitHash: "111", commitDate: nil, ahead: 0, behind: 2),
+            BranchInfo(name: "feature/auth/login", fullName: "refs/heads/feature/auth/login", isRemote: false, isCurrent: true, upstream: "origin/feature/auth/login", commitHash: "222", commitDate: nil, ahead: 1, behind: 0),
+            BranchInfo(name: "feature/auth/oauth", fullName: "refs/heads/feature/auth/oauth", isRemote: false, isCurrent: false, upstream: nil, commitHash: "333", commitDate: nil, ahead: 0, behind: 0),
+            BranchInfo(name: "fix/crash", fullName: "refs/heads/fix/crash", isRemote: false, isCurrent: false, upstream: nil, commitHash: "444", commitDate: nil, ahead: 0, behind: 1)
+        ]
+
+        let tree = BranchTreeBuilder.buildTree(from: localBranches, scopeID: "local", compactSingleChildFolders: true)
+        // Root: "main" first, then compacted "feature/auth" folder, then "fix" folder
+        XCTAssertEqual(tree.count, 3)
+        guard case .branch(let rootName, let mainBranch) = tree[0] else {
+            return XCTFail("Expected root branch 'main' first")
+        }
+        XCTAssertEqual(rootName, "main")
+        XCTAssertEqual(mainBranch.name, "main")
+
+        guard case .folder(let featureAuthFolder) = tree[1] else {
+            return XCTFail("Expected compacted 'feature/auth' folder")
+        }
+        XCTAssertEqual(featureAuthFolder.displayPath, "feature/auth")
+        XCTAssertEqual(featureAuthFolder.branchCount, 2)
+        XCTAssertTrue(featureAuthFolder.containsCurrent)
+        XCTAssertEqual(featureAuthFolder.totalAhead, 1)
+
+        // Collapse feature/auth hides its 2 child branches; forceExpandAll reveals them again
+        let collapsedRows = BranchTreeBuilder.flatten(tree, collapsedFolderIDs: [featureAuthFolder.id], forceExpandAll: false)
+        XCTAssertEqual(collapsedRows.count, 4) // main, feature/auth (collapsed), fix, crash
+        let forcedRows = BranchTreeBuilder.flatten(tree, collapsedFolderIDs: [featureAuthFolder.id], forceExpandAll: true)
+        XCTAssertEqual(forcedRows.count, 6)
+
+        // Remote prefix stripping: "origin/feature/ui" -> folder "feature" -> "ui"
+        let remoteBranches = [
+            BranchInfo(name: "origin/main", fullName: "refs/remotes/origin/main", isRemote: true, isCurrent: false, upstream: nil, commitHash: "111", commitDate: nil, ahead: 0, behind: 0),
+            BranchInfo(name: "origin/feature/ui", fullName: "refs/remotes/origin/feature/ui", isRemote: true, isCurrent: false, upstream: nil, commitHash: "222", commitDate: nil, ahead: 0, behind: 0)
+        ]
+        let remoteTree = BranchTreeBuilder.buildTree(from: remoteBranches, stripPrefix: "origin/", scopeID: "remote:origin")
+        XCTAssertEqual(remoteTree.count, 2)
+        guard case .folder(let remoteFeatureFolder) = remoteTree[1] else {
+            return XCTFail("Expected 'feature' folder after stripping 'origin/'")
+        }
+        XCTAssertEqual(remoteFeatureFolder.displayPath, "feature")
+        XCTAssertEqual(remoteFeatureFolder.branchCount, 1)
+    }
+
+    func testCommitMessagePartsParseComposeAndSubjectLimits() {
+        // Single-line subject only
+        let single = CommitMessageParts.parse("feat: add branch tree")
+        XCTAssertEqual(single.subject, "feat: add branch tree")
+        XCTAssertEqual(single.body, "")
+        XCTAssertEqual(single.composed(), "feat: add branch tree")
+
+        // Standard Subject + blank line + Body roundtrip
+        let full = "feat(ui): support subject and body\n\n- add 50/72 counter\n- add recent message reuse"
+        let parsed = CommitMessageParts.parse(full)
+        XCTAssertEqual(parsed.subject, "feat(ui): support subject and body")
+        XCTAssertEqual(parsed.body, "- add 50/72 counter\n- add recent message reuse")
+        XCTAssertEqual(parsed.composed(), full)
+
+        // CRLF normalization
+        let crlf = CommitMessageParts.parse("fix: crlf\r\n\r\nbody line")
+        XCTAssertEqual(crlf.subject, "fix: crlf")
+        XCTAssertEqual(crlf.body, "body line")
+
+        // 50 / 72 character thresholds
+        XCTAssertEqual(CommitMessageParts.subjectLengthStatus(for: String(repeating: "a", count: 50)), .optimal)
+        XCTAssertEqual(CommitMessageParts.subjectLengthStatus(for: String(repeating: "a", count: 51)), .caution)
+        XCTAssertEqual(CommitMessageParts.subjectLengthStatus(for: String(repeating: "a", count: 72)), .caution)
+        XCTAssertEqual(CommitMessageParts.subjectLengthStatus(for: String(repeating: "a", count: 73)), .overflow)
+    }
+
+    func testDiffContextModeAndImageDiffSnapshotHelpers() {
+        XCTAssertEqual(DiffContextMode.compact.rawValue, 3)
+        XCTAssertEqual(DiffContextMode.expanded.rawValue, 10)
+        XCTAssertEqual(DiffContextMode.full.rawValue, 99999)
+        XCTAssertEqual(DiffContextMode.compact.unifiedArg, "--unified=3")
+        XCTAssertEqual(DiffContextMode.expanded.unifiedArg, "--unified=10")
+        XCTAssertEqual(DiffContextMode.full.unifiedArg, "--unified=99999")
+
+        XCTAssertTrue(ImageDiffSnapshot.isSupportedImageExtension("png"))
+        XCTAssertTrue(ImageDiffSnapshot.isSupportedImageExtension("WEBP"))
+        XCTAssertTrue(ImageDiffSnapshot.isSupportedImageExtension("heic"))
+        XCTAssertFalse(ImageDiffSnapshot.isSupportedImageExtension("swift"))
+        XCTAssertFalse(ImageDiffSnapshot.isSupportedImageExtension("pdf"))
+
+        XCTAssertEqual(ImageDiffSnapshot.formattedByteSize(512), "512 B")
+        XCTAssertEqual(ImageDiffSnapshot.formattedByteSize(2048), "2.0 KB")
+        XCTAssertEqual(ImageDiffSnapshot.formattedByteSize(2 * 1024 * 1024), "2.00 MB")
+    }
+
+    func testComputeHunkHeaderRowIndicesAndExpandedContextDiff() async throws {
+        let raw = """
+        diff --git a/Demo.swift b/Demo.swift
+        index 1111111..2222222 100644
+        --- a/Demo.swift
+        +++ b/Demo.swift
+        @@ -1,3 +1,3 @@ first
+         let a = 1
+        -let b = 2
+        +let b = 20
+         let c = 3
+        @@ -20,3 +20,4 @@ second
+         let x = 1
+        +let y = 2
+         let z = 3
+        """
+
+        let parsed = DiffParser.parse(rawDiff: raw, path: "Demo.swift", oldPath: nil, isStaged: false)
+        XCTAssertEqual(parsed.hunks.count, 2)
+
+        let unifiedHunkRows = NativeDiffView.computeHunkHeaderRowIndices(diff: parsed, mode: .unified)
+        XCTAssertEqual(unifiedHunkRows, [0, 5])
+
+        let splitHunkRows = NativeDiffView.computeHunkHeaderRowIndices(diff: parsed, mode: .split)
+        XCTAssertEqual(splitHunkRows, [0, 4])
+
+        // End-to-end check: contextLines=10 returns more surrounding lines than contextLines=3
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vein-ctx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try await GitRepository.initRepository(at: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.name", "Vein Tester"], in: tmpDir)
+        _ = try await GitRunner.shared.run(["config", "user.email", "test@vein.app"], in: tmpDir)
+
+        let originalLines = (1...25).map { "let line\($0) = \($0)" }
+        let fileURL = tmpDir.appendingPathComponent("lines.swift")
+        try (originalLines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let repo = GitRepository(rootURL: tmpDir)
+        try await repo.stageAll()
+        try await repo.commit(message: "init lines", amend: false)
+
+        var editedLines = originalLines
+        editedLines[12] = "let line13 = 999"
+        try (editedLines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let status = try await repo.loadStatus()
+        let changed = try XCTUnwrap(status.unstaged.first)
+        let compactDiff = try await repo.loadWorkingDiff(for: changed, contextLines: DiffContextMode.compact.rawValue)
+        let expandedDiff = try await repo.loadWorkingDiff(for: changed, contextLines: DiffContextMode.expanded.rawValue)
+
+        XCTAssertEqual(compactDiff.hunks.count, 1)
+        XCTAssertEqual(expandedDiff.hunks.count, 1)
+        XCTAssertGreaterThan(expandedDiff.hunks[0].lines.count, compactDiff.hunks[0].lines.count)
+    }
+
+    func testExternalEditorResolutionAndAuthorInitials() {
+        let cursor = ExternalEditor(id: "com.todesktop.230313mzl4w4u92", name: "Cursor", symbolName: "chevron.left.forwardslash.chevron.right", appURL: URL(fileURLWithPath: "/Applications/Cursor.app"))
+        let vscode = ExternalEditor(id: "com.microsoft.VSCode", name: "VS Code", symbolName: "chevron.left.forwardslash.chevron.right", appURL: URL(fileURLWithPath: "/Applications/Visual Studio Code.app"))
+
+        XCTAssertEqual(ExternalEditorService.resolvePreferredEditor(savedBundleID: vscode.id, installed: [cursor, vscode])?.name, "VS Code")
+        XCTAssertEqual(ExternalEditorService.resolvePreferredEditor(savedBundleID: "com.missing.app", installed: [cursor, vscode])?.name, "Cursor")
+        XCTAssertNil(ExternalEditorService.resolvePreferredEditor(savedBundleID: nil, installed: []))
+
+        XCTAssertEqual(NativeCommitGraphView.authorInitials(for: "Zhang San"), "ZS")
+        XCTAssertEqual(NativeCommitGraphView.authorInitials(for: "Alice"), "A")
+        XCTAssertEqual(NativeCommitGraphView.authorInitials(for: "张三"), "张")
+        XCTAssertEqual(NativeCommitGraphView.authorInitials(for: "   "), "?")
+        XCTAssertEqual(
+            NativeCommitGraphView.authorColorIndex(for: "Alice"),
+            NativeCommitGraphView.authorColorIndex(for: "alice")
+        )
+    }
 }
