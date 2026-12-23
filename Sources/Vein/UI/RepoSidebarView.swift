@@ -680,10 +680,14 @@ private struct SidebarWorktreeRow: View {
         !worktree.isCurrent && workspace.isPathOpenInTab(worktree.path)
     }
 
+    private var isBranchRefMissing: Bool {
+        appState.isWorktreeBranchDeleted(worktree)
+    }
+
     private var helpDescription: String {
         var parts: [String] = [worktree.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")]
         if let branch = worktree.branchName {
-            parts.append("分支：\(branch)")
+            parts.append(isBranchRefMissing ? "分支：\(branch)（已在外部删除）" : "分支：\(branch)")
         } else if worktree.isDetached {
             parts.append("分离 HEAD (\(worktree.shortHash))")
         } else if worktree.isBare {
@@ -748,6 +752,15 @@ private struct SidebarWorktreeRow: View {
                     .clipShape(Capsule())
             } else {
                 HStack(spacing: 4) {
+                    if isBranchRefMissing {
+                        Text("分支已删")
+                            .font(.system(size: 8.8 * fontScale, weight: .semibold))
+                            .foregroundColor(VeinTheme.modText)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(VeinTheme.modText.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
                     if worktree.isLocked {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 8.8 * fontScale))
@@ -933,10 +946,16 @@ private struct SidebarBranchRow: View {
         return appState.worktree(forLocalBranch: branch.name)
     }
 
+    private var prunableWorktreeForBranch: WorktreeInfo? {
+        guard !branch.isRemote && !branch.isCurrent else { return nil }
+        return appState.prunableWorktree(forLocalBranch: branch.name)
+    }
+
     var body: some View {
         let activeOp = activeOperationForBranch
         let completionFeedback = activeOp == nil ? completionFeedbackForBranch : nil
         let otherWT = otherWorktreeForBranch
+        let staleWT = otherWT == nil ? prunableWorktreeForBranch : nil
 
         HStack(spacing: 6) {
             Group {
@@ -971,6 +990,11 @@ private struct SidebarBranchRow: View {
                     .font(.system(size: 8.8 * fontScale))
                     .foregroundColor(VeinTheme.accent.opacity(0.85))
                     .help("已在 Worktree「\(otherWT.displayName)」检出")
+            } else if let staleWT {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 8.8 * fontScale))
+                    .foregroundColor(VeinTheme.modText.opacity(0.9))
+                    .help("原 Worktree「\(staleWT.displayName)」目录已不存在，切换或删除分支时将自动清理失效记录")
             }
 
             Spacer(minLength: 4)
@@ -1218,6 +1242,11 @@ private struct SidebarBranchRow: View {
                     appState.openWorktree(otherWT, inNewTab: true)
                 }
             } else {
+                if staleWT != nil {
+                    Button("清理失效 Worktree 记录 (Prune)") {
+                        appState.pruneWorktrees()
+                    }
+                }
                 Button("在新建 Worktree 中检出…") {
                     appState.openNewWorktreeSheet(branch: branch)
                 }

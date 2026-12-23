@@ -925,4 +925,142 @@ final class VeinEngineTests: XCTestCase {
             NativeCommitGraphView.authorColorIndex(for: "alice")
         )
     }
+
+    func testFileWatcherWorktreeAndBranchDeletionEventClassification() {
+        // Removing the last worktree emits `/repo/.git/worktrees` (no trailing slash)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/worktrees"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/worktrees/feat-a/HEAD"), .refsAndHistory)
+
+        // Removing loose or packed branches emits refs, packed-refs, and logs/refs
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/refs"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/refs/heads/feat"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/logs/refs/heads/feat/demo"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/packed-refs"), .refsAndHistory)
+
+        // Branch names containing ignored build words (`target`, `dist`) inside `.git/refs/` must NOT be dropped
+        XCTAssertEqual(
+            FileWatcher.classifyEventPath("/Users/dev/repo/.git/refs/heads/fix/target/cleanup"),
+            .refsAndHistory
+        )
+        XCTAssertEqual(
+            FileWatcher.classifyEventPath("/Users/dev/repo/.git/refs/heads/feat/dist/bundle"),
+            .refsAndHistory
+        )
+
+        // `.worktrees` container & `.git` pointer file changes affect worktree topology
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.worktrees"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.worktrees/feat-a"), .refsAndHistory)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo-wt/.git"), .refsAndHistory)
+
+        // Explicit gitDirPrefixes (e.g. linked worktree commondir)
+        let prefixes = FileWatcher.buildGitDirPrefixes(from: ["/private/tmp/main/.git"])
+        XCTAssertEqual(
+            FileWatcher.classifyEventPath("/private/tmp/main/.git/worktrees", gitDirPrefixes: prefixes),
+            .refsAndHistory
+        )
+
+        // Normal index & working tree vs ignored build artifacts / lock files
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/.git/index"), .worktreeOnly)
+        XCTAssertEqual(FileWatcher.classifyEventPath("/Users/dev/repo/Sources/App.swift"), .worktreeOnly)
+        XCTAssertNil(FileWatcher.classifyEventPath("/Users/dev/repo/.git/index.lock"))
+        XCTAssertNil(FileWatcher.classifyEventPath("/Users/dev/repo/target/debug/app"))
+        XCTAssertNil(FileWatcher.classifyEventPath("/Users/dev/repo/.DS_Store"))
+    }
+
+    @MainActor
+    func testExternalWorktreeAndBranchDeletionConsistencyAndLifelineWatcher() async throws {
+        let baseTmp = FileManager.default.temporaryDirectory.appendingPathComponent("vein-ext-wt-\(UUID().uuidString)")
+        let mainURL = baseTmp.appendingPathComponent("main-repo")
+        let siblingWT1 = baseTmp.appendingPathComponent("wt-sibling-1")
+        let siblingWT2 = baseTmp.appendingPathComponent("wt-sibling-2")
+        let siblingWT3 = baseTmp.appendingPathComponent("wt-sibling-3")
+        try FileManager.default.createDirectory(at: mainURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseTmp) }
+
+        try await GitRepository.initRepository(at: mainURL)
+        _ = try await GitRunner.shared.run(["config", "user.name", "Vein Tester"], in: mainURL)
+        _ = try await GitRunner.shared.run(["config", "user.email", "wt@vein.app"], in: mainURL)
+        _ = try await GitRunner.shared.run(["checkout", "-b", "main"], in: mainURL)
+        try "v1\n".write(to: mainURL.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+
+        let mainRepo = GitRepository(rootURL: mainURL)
+        try await mainRepo.stageAll()
+        try await mainRepo.commit(message: "init main", amend: false)
+
+        try await mainRepo.addWorktree(at: siblingWT1, mode: .newBranch(name: "feat/one", startPoint: "main"))
+        try await mainRepo.addWorktree(at: siblingWT2, mode: .newBranch(name: "feat/two", startPoint: "main"))
+        try await mainRepo.addWorktree(at: siblingWT3, mode: .newBranch(name: "feat/three", startPoint: "main"))
+
+        XCTAssertTrue(GitRunner.isValidRepositoryRoot(mainURL))
+        XCTAssertTrue(GitRunner.isValidRepositoryRoot(siblingWT1))
+        let commonDir = GitRunner.resolveCommonGitDir(for: siblingWT1)?.path
+        XCTAssertEqual(
+            GitRunner.resolveMainWorktreeRoot(fromCommonGitDir: commonDir).map { GitRunner.canonicalPath(for: $0) },
+            GitRunner.canonicalPath(for: mainURL)
+        )
+
+        // 1. Verify DirectoryLifelineWatcher fires immediately when siblingWT1 is deleted externally (`rm -rf`)
+        final class ExpectationBox: @unchecked Sendable {
+            let exp: XCTestExpectation
+            init(_ exp: XCTestExpectation) { self.exp = exp }
+        }
+        let deleteBox = ExpectationBox(expectation(description: "DirectoryLifelineWatcher detects external worktree directory removal"))
+        let lifeline = DirectoryLifelineWatcher {
+            deleteBox.exp.fulfill()
+        }
+        lifeline.updateWatchedDirectories([mainURL.path, siblingWT1.path])
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        try FileManager.default.removeItem(at: siblingWT1)
+        await fulfillment(of: [deleteBox.exp], timeout: 2.0)
+        lifeline.stop()
+
+        XCTAssertFalse(GitRunner.isValidRepositoryRoot(siblingWT1))
+
+        // 2. Verify AppState distinguishes active vs prunable worktrees and reconciles stale filters on external removal
+        let mainTab = AppState()
+        let wt2Tab = AppState()
+        defer {
+            mainTab.cleanup()
+            wt2Tab.cleanup()
+        }
+
+        mainTab.loadRepositoryDirectly(at: mainURL)
+        wt2Tab.loadRepositoryDirectly(at: siblingWT2)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        // siblingWT1 was `rm -rf`'d without prune: should NOT be returned as an active checked-out worktree
+        XCTAssertNil(mainTab.worktree(forLocalBranch: "feat/one"))
+        XCTAssertNotNil(mainTab.prunableWorktree(forLocalBranch: "feat/one"))
+        // siblingWT2 is still alive
+        XCTAssertNotNil(mainTab.worktree(forLocalBranch: "feat/two"))
+
+        // Simulate user having filtered history & selected sidebar ref on `feat/two`, then external program removes wt2 + branch `feat/two`
+        mainTab.selectedSidebarRefID = "refs/heads/feat/two"
+        mainTab.historyRefFilter = "feat/two"
+
+        _ = try await GitRunner.shared.run(["worktree", "remove", siblingWT2.path], in: mainURL)
+        _ = try await GitRunner.shared.run(["branch", "-D", "feat/two"], in: mainURL)
+
+        mainTab.refreshAll(includeCommits: false, silent: true)
+        wt2Tab.refreshAll(includeCommits: false, silent: true)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        // Stale ref selection & filter must be auto-cleared and commits must stay populated (not wiped to [])
+        XCTAssertNil(mainTab.selectedSidebarRefID)
+        XCTAssertNil(mainTab.historyRefFilter)
+        XCTAssertFalse(mainTab.branches.contains(where: { $0.name == "feat/two" }))
+        XCTAssertFalse(mainTab.worktrees.contains(where: { $0.branchName == "feat/two" }))
+        XCTAssertEqual(mainTab.commits.count, 1)
+        // Standalone deleted worktree tab should self-heal cleanly
+        XCTAssertNil(wt2Tab.currentRepo)
+
+        // 3. Simulate external branch ref deletion (`git update-ref -d`) while siblingWT3 folder remains
+        _ = try await GitRunner.shared.run(["update-ref", "-d", "refs/heads/feat/three"], in: mainURL)
+        mainTab.refreshAll(includeCommits: false, silent: true)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+
+        let wt3Info = try XCTUnwrap(mainTab.worktrees.first(where: { $0.branchName == "feat/three" }))
+        XCTAssertTrue(wt3Info.isUnbornOrZeroHead)
+        XCTAssertTrue(mainTab.isWorktreeBranchDeleted(wt3Info))
+    }
 }

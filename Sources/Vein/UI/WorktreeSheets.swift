@@ -30,7 +30,11 @@ struct NewWorktreeSheet: View {
     }
 
     private var checkedOutLocalBranchNames: Set<String> {
-        Set(appState.worktrees.compactMap { $0.isBare ? nil : $0.branchName })
+        Set(appState.worktrees.compactMap { wt -> String? in
+            guard !wt.isBare else { return nil }
+            if wt.isPrunable && !wt.isLocked { return nil }
+            return wt.branchName
+        })
     }
 
     private var availableExistingBranches: [BranchInfo] {

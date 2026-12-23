@@ -37,6 +37,10 @@ final class WorkspaceManager: ObservableObject {
     static let maxFontScale: CGFloat = 1.45
     static let fontScaleStep: CGFloat = 0.05
 
+    private let launchedAt = Date()
+    private var lastActivationSyncAt: Date = .distantPast
+    private nonisolated(unsafe) var activationObserver: NSObjectProtocol?
+
     var fontScalePercent: Int {
         Int((fontScale * 100).rounded())
     }
@@ -114,6 +118,74 @@ final class WorkspaceManager: ObservableObject {
         updater.start()
 
         restoreOpenTabs()
+        registerApplicationActivationObserver()
+    }
+
+    deinit {
+        if let observer = activationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func registerApplicationActivationObserver() {
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleApplicationDidBecomeActive()
+            }
+        }
+    }
+
+    /// 当用户从外部终端、IDE、访达或其他程序切回 Vein 时，自动对账所有打开标签页并刷新前台仓库状态，
+    /// 确保外部删除 Worktree、删除分支或切换分支后零延迟一致展示。
+    func handleApplicationDidBecomeActive() {
+        let now = Date()
+        guard now.timeIntervalSince(launchedAt) >= 0.8 else { return }
+        guard now.timeIntervalSince(lastActivationSyncAt) >= 0.4 else { return }
+        lastActivationSyncAt = now
+
+        reconcileAllOpenTabsExistence()
+
+        let currentActiveID = activeTabID
+        for tab in tabs where tab.currentRepo != nil {
+            if tab.id == currentActiveID {
+                if !tab.isBranchOperationRunning && !tab.isWorktreeBusy {
+                    tab.refreshAll(includeCommits: true, silent: true)
+                }
+            } else {
+                tab.markNeedsRefreshOnActivate(scope: .refsAndHistory)
+            }
+        }
+    }
+
+    /// 用户主动触发的本地全量状态刷新（不发起远程网络请求，专用于快速同步本地 Worktree / 分支 / 提交拓扑）。
+    func refreshActiveRepositoryState() {
+        reconcileAllOpenTabsExistence()
+        guard activeState.currentRepo != nil else { return }
+        activeState.refreshAll(includeCommits: true, silent: false)
+        activeState.showToast("已同步最新仓库与分支状态")
+    }
+
+    private func reconcileAllOpenTabsExistence() {
+        let snapshot = tabs
+        for tab in snapshot {
+            guard let repo = tab.currentRepo else { continue }
+            if !GitRunner.isValidRepositoryRoot(repo.url) {
+                handleExternalTabRepositoryMissing(tab)
+            }
+        }
+        pruneMissingRecentRepos()
+    }
+
+    private func pruneMissingRecentRepos() {
+        let beforeCount = recentRepos.count
+        recentRepos.removeAll { !GitRunner.isValidRepositoryRoot($0.url) }
+        if recentRepos.count != beforeCount {
+            persistRecentRepos()
+        }
     }
 
     private func loadGlobalPreferences() {
@@ -130,7 +202,7 @@ final class WorkspaceManager: ObservableObject {
         }
         if let data = UserDefaults.standard.data(forKey: Self.recentReposKey),
            let decoded = try? JSONDecoder().decode([RepositoryInfo].self, from: data) {
-            self.recentRepos = decoded.filter { FileManager.default.fileExists(atPath: $0.path) }
+            self.recentRepos = decoded.filter { GitRunner.isValidRepositoryRoot($0.url) }
         }
     }
 
@@ -143,8 +215,9 @@ final class WorkspaceManager: ObservableObject {
         }
 
         let validRoots: [URL] = paths.compactMap { path in
-            guard FileManager.default.fileExists(atPath: path) else { return nil }
-            return GitRunner.findRepoRoot(from: URL(fileURLWithPath: path))
+            let url = URL(fileURLWithPath: path)
+            guard GitRunner.isValidRepositoryRoot(url) else { return nil }
+            return GitRunner.findRepoRoot(from: url)
         }
 
         var uniqueRoots: [URL] = []
@@ -232,19 +305,136 @@ final class WorkspaceManager: ObservableObject {
 
     func isPathOpenInTab(_ path: String) -> Bool {
         let targetCanonical = GitRunner.canonicalPath(for: path)
+        let targetStandardized = URL(fileURLWithPath: path).standardizedFileURL.path
         return tabs.contains { tab in
             guard let repoPath = tab.currentRepo?.path else { return false }
-            return GitRunner.canonicalPath(for: repoPath) == targetCanonical
+            return GitRunner.canonicalPath(for: repoPath) == targetCanonical ||
+                URL(fileURLWithPath: repoPath).standardizedFileURL.path == targetStandardized
         }
     }
 
-    func refreshSiblingWorktreeTabs(sharingCommonGitDir commonGitDirPath: String?, excluding tabID: UUID? = nil) {
+    func refreshSiblingWorktreeTabs(
+        sharingCommonGitDir commonGitDirPath: String?,
+        excluding tabID: UUID? = nil,
+        includeCommits: Bool = true
+    ) {
         guard let commonGitDirPath, !commonGitDirPath.isEmpty else { return }
         let targetCommon = GitRunner.canonicalPath(for: commonGitDirPath)
         for tab in tabs where tab.id != tabID {
             if let tabCommon = tab.commonGitDirPath,
                GitRunner.canonicalPath(for: tabCommon) == targetCommon {
-                tab.refreshAll(includeCommits: false, silent: true)
+                tab.refreshAll(includeCommits: includeCommits, silent: true, propagateToSiblings: false)
+            }
+        }
+    }
+
+    /// 当任意已打开标签页的仓库或 Worktree 在外部程序中被删除时，自动回收失效标签页、清理最近列表，
+    /// 并平滑切回同一仓库的主工作树标签页（或自动加载主工作树），同步刷新分支与提交历史。
+    func handleExternalTabRepositoryMissing(_ tab: AppState) {
+        guard tabs.contains(where: { $0.id == tab.id }),
+              let removedRepo = tab.currentRepo else { return }
+
+        let removedPath = removedRepo.path
+        let removedCanonical = tab.cachedRepoCanonicalPath ?? GitRunner.canonicalPath(for: removedPath)
+        let removedName = removedRepo.name
+        let wasLinked = tab.isLinkedWorktree || tab.cachedIsLinkedWorktree
+        let commonDir = tab.commonGitDirPath
+        let fallbackMainURL: URL? = {
+            if let mainPath = tab.cachedMainWorktreePath {
+                let candidate = URL(fileURLWithPath: mainPath).standardizedFileURL
+                if GitRunner.isValidRepositoryRoot(candidate) {
+                    return candidate
+                }
+            }
+            return GitRunner.resolveMainWorktreeRoot(fromCommonGitDir: commonDir)
+        }()
+        let wasActive = (activeTabID == tab.id)
+
+        removePathFromRecentRepos(removedPath, extraCanonicalPath: removedCanonical)
+
+        let targetCommon = commonDir.map { GitRunner.canonicalPath(for: $0) }
+        let liveSiblingTabs: [AppState] = tabs.filter { candidate in
+            guard candidate.id != tab.id,
+                  let repo = candidate.currentRepo,
+                  GitRunner.isValidRepositoryRoot(repo.url) else { return false }
+            if let targetCommon, let candCommon = candidate.commonGitDirPath {
+                return GitRunner.canonicalPath(for: candCommon) == targetCommon
+            }
+            if let fallbackMainURL {
+                return GitRunner.canonicalPath(for: repo.url) == GitRunner.canonicalPath(for: fallbackMainURL)
+            }
+            return false
+        }
+
+        // 优先切回已打开的主工作树标签页（或任意存活兄弟 Worktree 标签页）
+        if let preferredSibling = liveSiblingTabs.first(where: { !$0.isLinkedWorktree }) ?? liveSiblingTabs.first {
+            if let idx = tabs.firstIndex(where: { $0.id == tab.id }) {
+                tab.cleanup()
+                tabs.remove(at: idx)
+            }
+            if wasActive {
+                activeTabID = preferredSibling.id
+            }
+            persistOpenTabs()
+            refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, includeCommits: true)
+            activeState.showToast("Worktree「\(removedName)」已在外部移除，已自动同步")
+            return
+        }
+
+        // 若当前没有其他兄弟标签页打开，但主工作树依然存在，则在当前标签页平滑回退打开主工作树
+        if wasLinked,
+           let mainURL = fallbackMainURL,
+           GitRunner.canonicalPath(for: mainURL) != removedCanonical,
+           mainURL.standardizedFileURL.path != URL(fileURLWithPath: removedPath).standardizedFileURL.path,
+           (tabs.count == 1 || wasActive) {
+            tab.loadRepositoryDirectly(at: mainURL)
+            recordRecentRepo(at: mainURL)
+            persistOpenTabs()
+            tab.showToast("Worktree「\(removedName)」已在外部移除，已切回主工作树")
+            return
+        }
+
+        closeTab(tab)
+        let kindLabel = wasLinked ? "Worktree" : "仓库"
+        activeState.showToast("\(kindLabel)「\(removedName)」已在外部移除，已关闭标签页")
+    }
+
+    /// 当某个存活标签页刷新出最新 `worktrees` 列表时，自动核对并关闭同一仓库下已被外部移除或目录失效的后台兄弟标签页。
+    func reconcileOpenWorktreeTabs(
+        validWorktrees: [WorktreeInfo],
+        commonGitDirPath: String?,
+        sourceTabID: UUID
+    ) {
+        guard let commonGitDirPath, !commonGitDirPath.isEmpty else { return }
+        let targetCommon = GitRunner.canonicalPath(for: commonGitDirPath)
+
+        let activeWorktreePaths: [(canonical: String, standardized: String)] = validWorktrees
+            .filter { !$0.isBare && !$0.isPrunable }
+            .map {
+                (
+                    GitRunner.canonicalPath(for: $0.path),
+                    URL(fileURLWithPath: $0.path).standardizedFileURL.path
+                )
+            }
+
+        let candidates = tabs.filter { $0.id != sourceTabID }
+        for candidate in candidates {
+            guard let repo = candidate.currentRepo else { continue }
+            if !GitRunner.isValidRepositoryRoot(repo.url) {
+                handleExternalTabRepositoryMissing(candidate)
+                continue
+            }
+            guard let candCommon = candidate.commonGitDirPath,
+                  GitRunner.canonicalPath(for: candCommon) == targetCommon else {
+                continue
+            }
+            let candCanonical = candidate.cachedRepoCanonicalPath ?? GitRunner.canonicalPath(for: repo.path)
+            let candStandardized = URL(fileURLWithPath: repo.path).standardizedFileURL.path
+            let stillListedAndValid = activeWorktreePaths.contains { entry in
+                entry.canonical == candCanonical || entry.standardized == candStandardized
+            }
+            if !stillListedAndValid && !activeWorktreePaths.isEmpty {
+                handleExternalTabRepositoryMissing(candidate)
             }
         }
     }
@@ -265,10 +455,8 @@ final class WorkspaceManager: ObservableObject {
             closeTab(tab)
         }
         recentRepos.removeAll { matchesTarget($0.path) }
-        if let data = try? JSONEncoder().encode(recentRepos) {
-            UserDefaults.standard.set(data, forKey: Self.recentReposKey)
-        }
-        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath)
+        persistRecentRepos()
+        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath, includeCommits: true)
     }
 
     func handleWorktreeMoved(from oldPath: String, to newPath: String, commonGitDirPath: String?) {
@@ -283,7 +471,7 @@ final class WorkspaceManager: ObservableObject {
         recentRepos.removeAll { GitRunner.canonicalPath(for: $0.path) == oldCanonical }
         recordRecentRepo(at: newURL)
         persistOpenTabs()
-        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath)
+        refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath, includeCommits: true)
     }
 
     func openNewEmptyTab() {
@@ -357,14 +545,28 @@ final class WorkspaceManager: ObservableObject {
         if recentRepos.count > 16 {
             recentRepos = Array(recentRepos.prefix(16))
         }
-        if let data = try? JSONEncoder().encode(recentRepos) {
-            UserDefaults.standard.set(data, forKey: Self.recentReposKey)
-        }
+        persistRecentRepos()
         UserDefaults.standard.set(root.path, forKey: Self.lastRepoKey)
     }
 
     func removeRecentRepo(_ repo: RepositoryInfo) {
-        recentRepos.removeAll { $0.path == repo.path }
+        removePathFromRecentRepos(repo.path)
+    }
+
+    private func removePathFromRecentRepos(_ path: String, extraCanonicalPath: String? = nil) {
+        let targetCanonical = GitRunner.canonicalPath(for: path)
+        let targetStandardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        recentRepos.removeAll { candidate in
+            let candCanonical = GitRunner.canonicalPath(for: candidate.path)
+            let candStandardized = URL(fileURLWithPath: candidate.path).standardizedFileURL.path
+            return candCanonical == targetCanonical ||
+                candStandardized == targetStandardized ||
+                (extraCanonicalPath != nil && candCanonical == extraCanonicalPath)
+        }
+        persistRecentRepos()
+    }
+
+    private func persistRecentRepos() {
         if let data = try? JSONEncoder().encode(recentRepos) {
             UserDefaults.standard.set(data, forKey: Self.recentReposKey)
         }

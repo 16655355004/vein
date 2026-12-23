@@ -192,6 +192,14 @@ struct CommandPaletteOverlay: View {
                 ))
             }
             items.append(PaletteAction(
+                id: "refresh-local-state",
+                title: "刷新仓库状态",
+                subtitle: "重新扫描本地文件、分支、Worktree 与提交图谱（无需联网）",
+                icon: "arrow.triangle.2.circlepath",
+                shortcut: "⇧⌘R",
+                perform: { workspace.refreshActiveRepositoryState() }
+            ))
+            items.append(PaletteAction(
                 id: "fetch", title: "获取远程更新", subtitle: "git fetch --all --prune",
                 icon: "arrow.clockwise", shortcut: "⌘R",
                 perform: { appState.fetch() }

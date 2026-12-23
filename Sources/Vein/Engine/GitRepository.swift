@@ -1349,7 +1349,26 @@ actor GitRepository {
     func loadWorktrees() async throws -> [WorktreeInfo] {
         let res = try await runner.run(["worktree", "list", "--porcelain"], in: rootURL, allowFailure: true)
         guard res.exitCode == 0 else { return [] }
-        return Self.parseWorktreesPorcelain(res.stdoutString, currentRootPath: GitRunner.canonicalPath(for: rootURL))
+        let parsed = Self.parseWorktreesPorcelain(res.stdoutString, currentRootPath: GitRunner.canonicalPath(for: rootURL))
+        return parsed.map { wt in
+            guard !wt.isBare, !wt.isPrunable else { return wt }
+            if !GitRunner.isValidRepositoryRoot(wt.url) {
+                return WorktreeInfo(
+                    path: wt.path,
+                    headOID: wt.headOID,
+                    branchName: wt.branchName,
+                    isBare: wt.isBare,
+                    isDetached: wt.isDetached,
+                    isMain: wt.isMain,
+                    isCurrent: wt.isCurrent,
+                    isLocked: wt.isLocked,
+                    lockReason: wt.lockReason,
+                    isPrunable: true,
+                    prunableReason: wt.prunableReason ?? "工作目录或 Git 关联已丢失"
+                )
+            }
+            return wt
+        }
     }
 
     nonisolated static func parseWorktreesPorcelain(_ output: String, currentRootPath: String) -> [WorktreeInfo] {

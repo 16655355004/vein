@@ -147,6 +147,9 @@ struct VeinApp: App {
 
                 Divider()
 
+                Button("刷新仓库状态") { workspace.refreshActiveRepositoryState() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(workspace.activeState.currentRepo == nil)
                 Button("获取远程更新") { workspace.activeState.fetch() }
                     .keyboardShortcut("r", modifiers: [.command])
                 Button("推送") { workspace.activeState.push() }

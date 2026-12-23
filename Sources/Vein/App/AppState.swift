@@ -277,14 +277,45 @@ final class AppState: ObservableObject, Identifiable {
         worktrees.filter { $0.isPrunable }.count
     }
 
+    private(set) var cachedRepoCanonicalPath: String? = nil
+    private(set) var cachedCommonGitDirPath: String? = nil
+    private(set) var cachedMainWorktreePath: String? = nil
+    private(set) var cachedIsLinkedWorktree: Bool = false
+
     var commonGitDirPath: String? {
-        guard let repo = currentRepo else { return nil }
-        return GitRunner.resolveCommonGitDir(for: repo.url)?.path
+        if let repo = currentRepo,
+           let live = GitRunner.resolveCommonGitDir(for: repo.url)?.path {
+            return GitRunner.canonicalPath(for: live)
+        }
+        return cachedCommonGitDirPath
     }
 
+    /// 返回当前有效（目录存在且未失效）的检出该本地分支的 Worktree
     func worktree(forLocalBranch branchName: String) -> WorktreeInfo? {
-        worktrees.first { !$0.isBare && $0.branchName == branchName }
+        worktrees.first { !$0.isBare && !$0.isPrunable && $0.branchName == branchName }
     }
+
+    /// 返回因目录被外部删除而处于待清理（prunable）状态、但元数据仍指向该分支的 Worktree
+    func prunableWorktree(forLocalBranch branchName: String) -> WorktreeInfo? {
+        worktrees.first { !$0.isBare && $0.isPrunable && $0.branchName == branchName }
+    }
+
+    /// 判断某个 Worktree 记录所关联的本地分支引用是否已在外部程序中被删除
+    func isWorktreeBranchDeleted(_ worktree: WorktreeInfo) -> Bool {
+        guard !worktree.isBare, !worktree.isDetached,
+              let branch = worktree.branchName, !branch.isEmpty else {
+            return false
+        }
+        if status.isUnborn && worktree.isCurrent {
+            return false
+        }
+        if worktree.isUnbornOrZeroHead && !status.isUnborn {
+            return true
+        }
+        guard !branches.isEmpty else { return false }
+        return !branches.contains(where: { !$0.isRemote && $0.name == branch })
+    }
+
     @Published var isSyncing: Bool = false
     @Published var activeOperation: ActiveGitOperation? = nil
     @Published var recentBranchFeedback: [String: BranchCompletionFeedback] = [:]
@@ -299,6 +330,7 @@ final class AppState: ObservableObject, Identifiable {
     // MARK: - Internals
     private var repository: GitRepository?
     private var fileWatcher: FileWatcher?
+    private var directoryLifelineWatcher: DirectoryLifelineWatcher?
     private var refreshTask: Task<Void, Never>?
     private var workingDiffTask: Task<Void, Never>?
     private var commitDetailTask: Task<Void, Never>?
@@ -355,11 +387,14 @@ final class AppState: ObservableObject, Identifiable {
 
     func stopFileWatcher() {
         fileWatcher?.stop()
+        directoryLifelineWatcher?.stop()
     }
 
     func cleanup() {
         fileWatcher?.stop()
         fileWatcher = nil
+        directoryLifelineWatcher?.stop()
+        directoryLifelineWatcher = nil
         refreshTask?.cancel()
         workingDiffTask?.cancel()
         commitDetailTask?.cancel()
@@ -455,6 +490,18 @@ final class AppState: ObservableObject, Identifiable {
             return
         }
 
+        cachedRepoCanonicalPath = GitRunner.canonicalPath(for: root)
+        let resolvedGitDir = GitRunner.resolveGitDir(for: root).map { GitRunner.canonicalPath(for: $0) }
+        let resolvedCommonDir = GitRunner.resolveCommonGitDir(for: root).map { GitRunner.canonicalPath(for: $0) }
+        cachedCommonGitDirPath = resolvedCommonDir
+        cachedMainWorktreePath = GitRunner.resolveMainWorktreeRoot(fromCommonGitDir: resolvedCommonDir).map { GitRunner.canonicalPath(for: $0) }
+        if let resolvedGitDir, let resolvedCommonDir {
+            cachedIsLinkedWorktree = resolvedGitDir != resolvedCommonDir
+        } else {
+            cachedIsLinkedWorktree = false
+        }
+        pendingBackgroundRefreshScope = nil
+
         let info = RepositoryInfo(path: root.path, name: root.lastPathComponent, lastOpened: Date())
         currentRepo = info
         repository = GitRepository(rootURL: root)
@@ -514,6 +561,8 @@ final class AppState: ObservableObject, Identifiable {
 
     private func setupWatcher(for root: URL) {
         fileWatcher?.stop()
+        directoryLifelineWatcher?.stop()
+
         var watchPaths = [root.path]
         var gitDirs: [String] = []
         if let gitDir = GitRunner.resolveGitDir(for: root) {
@@ -535,31 +584,149 @@ final class AppState: ObservableObject, Identifiable {
         }
         watcher.start()
         self.fileWatcher = watcher
+
+        let lifeline = DirectoryLifelineWatcher { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleWatchedDirectoryRemovedOrMoved()
+            }
+        }
+        lifeline.updateWatchedDirectories([root.path])
+        self.directoryLifelineWatcher = lifeline
     }
 
-    /// P1-1: 前台标签页按事件分级刷新（工作区保存不重算提交图）；后台标签页仅标脏，切换激活时再刷新。
+    private func updateLifelineWatchedPaths(root: URL, worktrees: [WorktreeInfo]) {
+        guard let lifeline = directoryLifelineWatcher else { return }
+        var paths: [String] = [root.path]
+        for wt in worktrees where !wt.isBare && !wt.isPrunable {
+            paths.append(wt.path)
+        }
+        lifeline.updateWatchedDirectories(paths)
+    }
+
+    private func handleWatchedDirectoryRemovedOrMoved() {
+        if let repo = currentRepo, !GitRunner.isValidRepositoryRoot(repo.url) {
+            handleCurrentRepositoryMissing()
+            return
+        }
+        handleFileWatchEvent(scope: .refsAndHistory)
+    }
+
+    func markNeedsRefreshOnActivate(scope: FileWatchScope = .refsAndHistory) {
+        if pendingBackgroundRefreshScope == nil {
+            pendingBackgroundRefreshScope = scope
+        } else {
+            pendingBackgroundRefreshScope?.merge(scope)
+        }
+    }
+
+    /// P1-1: 前台标签页按事件分级刷新（工作区保存不重算提交图）；后台标签页先校验根目录存活，再标脏待激活时刷新。
     private func handleFileWatchEvent(scope: FileWatchScope) {
+        if let repo = currentRepo, !GitRunner.isValidRepositoryRoot(repo.url) {
+            handleCurrentRepositoryMissing()
+            return
+        }
         if let workspace, workspace.activeTabID != id {
-            if pendingBackgroundRefreshScope == nil {
-                pendingBackgroundRefreshScope = scope
-            } else {
-                pendingBackgroundRefreshScope?.merge(scope)
-            }
+            markNeedsRefreshOnActivate(scope: scope)
             return
         }
         refreshAll(includeCommits: scope == .refsAndHistory, silent: true)
     }
 
     func handleTabBecameActive() {
+        if let repo = currentRepo, !GitRunner.isValidRepositoryRoot(repo.url) {
+            handleCurrentRepositoryMissing()
+            return
+        }
         guard let pending = pendingBackgroundRefreshScope else { return }
         pendingBackgroundRefreshScope = nil
         refreshAll(includeCommits: pending == .refsAndHistory, silent: true)
     }
 
+    private func handleCurrentRepositoryMissing() {
+        isLoadingStatus = false
+        isLoadingCommits = false
+        if let workspace {
+            workspace.handleExternalTabRepositoryMissing(self)
+        } else {
+            cleanup()
+            currentRepo = nil
+            repository = nil
+            status = RepoStatusSummary()
+            branches = []
+            worktrees = []
+            stashes = []
+            tags = []
+            submodules = []
+            commits = []
+            graphRows = []
+        }
+    }
+
+    /// 当外部程序删除分支、标签或 Worktree 后，自动收敛侧栏选中态、历史分支筛选与待确认弹窗，避免悬挂引用导致空历史或误操作。
+    private func reconcileRefsAndOverlaysAfterRefresh(
+        newBranches: [BranchInfo],
+        newTags: [TagInfo],
+        newWorktrees: [WorktreeInfo]
+    ) -> Bool {
+        var clearedHistoryRefFilter = false
+
+        if let selectedID = selectedSidebarRefID {
+            if selectedID.hasPrefix("tag:") {
+                if !newTags.contains(where: { "tag:\($0.name)" == selectedID }) {
+                    selectedSidebarRefID = nil
+                }
+            } else if !newBranches.contains(where: { $0.id == selectedID }) {
+                selectedSidebarRefID = nil
+            }
+        }
+
+        if let refFilter = historyRefFilter {
+            let matchesBranch = newBranches.contains { $0.name == refFilter || $0.fullName == refFilter }
+            let matchesTag = newTags.contains { $0.name == refFilter || "refs/tags/\($0.name)" == refFilter }
+            if !matchesBranch && !matchesTag {
+                historyRefFilter = nil
+                clearedHistoryRefFilter = true
+            }
+        }
+
+        if let pendingRemoval = worktreePendingRemoval,
+           !newWorktrees.contains(where: {
+               $0.path == pendingRemoval.path ||
+               GitRunner.canonicalPath(for: $0.path) == GitRunner.canonicalPath(for: pendingRemoval.path)
+           }) {
+            worktreePendingRemoval = nil
+        }
+
+        if let pendingMove = worktreePendingMove,
+           !newWorktrees.contains(where: {
+               !$0.isPrunable && (
+                   $0.path == pendingMove.path ||
+                   GitRunner.canonicalPath(for: $0.path) == GitRunner.canonicalPath(for: pendingMove.path)
+               )
+           }) {
+            worktreePendingMove = nil
+        }
+
+        if let mergeReq = mergeBranchRequest,
+           !newBranches.contains(where: { $0.id == mergeReq.sourceBranch.id }) {
+            mergeBranchRequest = nil
+        }
+
+        return clearedHistoryRefFilter
+    }
+
     // MARK: - Parallel Refresh
 
-    func refreshAll(includeCommits: Bool = true, silent: Bool = false) {
+    func refreshAll(
+        includeCommits: Bool = true,
+        silent: Bool = false,
+        propagateToSiblings: Bool = true
+    ) {
         guard let repo = repository else { return }
+        guard GitRunner.isValidRepositoryRoot(repo.rootURL) else {
+            handleCurrentRepositoryMissing()
+            return
+        }
 
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
@@ -579,6 +746,20 @@ final class AppState: ObservableObject, Identifiable {
                 let (newStatus, newBranches, newWorktrees, newStashes, newTags, newSubmodules) = try await (statusTask, branchesTask, worktreesTask, stashesTask, tagsTask, submodulesTask)
                 try Task.checkCancellation()
 
+                guard GitRunner.isValidRepositoryRoot(repo.rootURL) else {
+                    self.handleCurrentRepositoryMissing()
+                    return
+                }
+
+                let oldTagSig = self.tags.map { "\($0.name):\($0.commitHash)" }
+                let newTagSig = newTags.map { "\($0.name):\($0.commitHash)" }
+                let refsTopologyChanged =
+                    self.status.headOID != newStatus.headOID ||
+                    self.status.branchName != newStatus.branchName ||
+                    self.branches != newBranches ||
+                    self.worktrees != newWorktrees ||
+                    oldTagSig != newTagSig
+
                 self.status = newStatus
                 self.branches = newBranches
                 self.worktrees = newWorktrees
@@ -588,15 +769,47 @@ final class AppState: ObservableObject, Identifiable {
                 self.lastFetchDate = await repo.readLastFetchDate()
                 self.isLoadingStatus = false
 
+                if let mainWT = newWorktrees.first(where: { $0.isMain }) {
+                    self.cachedMainWorktreePath = mainWT.path
+                }
+                if let currentWT = newWorktrees.first(where: { $0.isCurrent }) {
+                    self.cachedIsLinkedWorktree = !currentWT.isMain
+                }
+                self.updateLifelineWatchedPaths(root: repo.rootURL, worktrees: newWorktrees)
+
+                let filterCleared = self.reconcileRefsAndOverlaysAfterRefresh(
+                    newBranches: newBranches,
+                    newTags: newTags,
+                    newWorktrees: newWorktrees
+                )
+
+                let commonDir = self.commonGitDirPath
+                self.workspace?.reconcileOpenWorktreeTabs(
+                    validWorktrees: newWorktrees,
+                    commonGitDirPath: commonDir,
+                    sourceTabID: self.id
+                )
+                if propagateToSiblings && refsTopologyChanged {
+                    self.workspace?.refreshSiblingWorktreeTabs(
+                        sharingCommonGitDir: commonDir,
+                        excluding: self.id,
+                        includeCommits: true
+                    )
+                }
+
                 self.reconcileSelectedFile()
 
-                if includeCommits {
+                if includeCommits || refsTopologyChanged || filterCleared {
                     await self.reloadCommits(silent: silent)
                 }
             } catch is CancellationError {
                 // Coalesced by newer refresh
             } catch {
                 self.isLoadingStatus = false
+                if !GitRunner.isValidRepositoryRoot(repo.rootURL) {
+                    self.handleCurrentRepositoryMissing()
+                    return
+                }
                 if !silent {
                     self.showToast(error.localizedDescription, isError: true)
                 }
@@ -1594,15 +1807,18 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = repository, !isBranchOperationRunning else { return }
         isBranchPopoverOpen = false
 
-        // 若该本地分支已在其他 Worktree 检出，直接切换到对应 Worktree 标签页，避免 Git 报错
+        // 若该本地分支已在其他存活 Worktree 检出，直接切换到对应 Worktree 标签页，避免 Git 报错
         if !branch.isRemote,
            let otherWorktree = worktree(forLocalBranch: branch.name),
            !otherWorktree.isCurrent {
             openWorktree(otherWorktree, inNewTab: true)
-            workspace?.activeState.showToast("分支 \(branch.name) 已在 Worktree「\(otherWorktree.displayName)」检出，已为你切换")
+            if GitRunner.isValidRepositoryRoot(otherWorktree.url) {
+                workspace?.activeState.showToast("分支 \(branch.name) 已在 Worktree「\(otherWorktree.displayName)」检出，已为你切换")
+            }
             return
         }
 
+        let shouldAutoPrune = !branch.isRemote && (prunableWorktree(forLocalBranch: branch.name)?.isLocked == false)
         let op = beginOperation(
             kind: .checkout,
             title: "正在切换到分支 \(branch.name)…",
@@ -1611,6 +1827,9 @@ final class AppState: ObservableObject, Identifiable {
         )
         Task {
             do {
+                if shouldAutoPrune {
+                    try? await repo.pruneWorktrees()
+                }
                 try await repo.checkout(branch: branch)
                 refreshAll(includeCommits: true, silent: true)
                 workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonGitDirPath, excluding: id)
@@ -1630,7 +1849,8 @@ final class AppState: ObservableObject, Identifiable {
             showToast("裸仓库无法作为工作目录打开", isError: true)
             return
         }
-        guard FileManager.default.fileExists(atPath: worktree.path) else {
+        guard GitRunner.isValidRepositoryRoot(worktree.url) else {
+            refreshAll(includeCommits: true, silent: true)
             showToast("该 Worktree 目录已不存在，可先执行清理 (Prune)", isError: true)
             return
         }
@@ -1666,9 +1886,13 @@ final class AppState: ObservableObject, Identifiable {
         guard let repo = repository, !isWorktreeBusy else { return }
         isWorktreeBusy = true
         let commonDir = commonGitDirPath
+        let hasUnlockedPrunable = worktrees.contains { $0.isPrunable && !$0.isLocked }
         Task {
             defer { isWorktreeBusy = false }
             do {
+                if hasUnlockedPrunable {
+                    try? await repo.pruneWorktrees()
+                }
                 try await repo.addWorktree(at: destinationURL, mode: mode)
                 isNewWorktreeSheetOpen = false
                 newWorktreeContext = nil
@@ -1808,10 +2032,12 @@ final class AppState: ObservableObject, Identifiable {
         guard !clean.isEmpty else { return }
         isNewBranchSheetOpen = false
         newBranchStartPoint = nil
+        let commonDir = commonGitDirPath
         Task {
             do {
                 try await repo.createBranch(name: clean, startPoint: startPoint, checkout: true)
                 refreshAll(includeCommits: true, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, excluding: id)
                 showToast("已创建并切换到 \(clean)")
             } catch {
                 showToast(error.localizedDescription, isError: true)
@@ -1821,10 +2047,16 @@ final class AppState: ObservableObject, Identifiable {
 
     func deleteBranch(_ branch: BranchInfo, force: Bool = false) {
         guard let repo = repository else { return }
+        let commonDir = commonGitDirPath
+        let shouldAutoPrune = !branch.isRemote && (prunableWorktree(forLocalBranch: branch.name)?.isLocked == false)
         Task {
             do {
+                if shouldAutoPrune {
+                    try? await repo.pruneWorktrees()
+                }
                 try await repo.deleteBranch(name: branch.name, force: force)
                 refreshAll(includeCommits: true, silent: true)
+                workspace?.refreshSiblingWorktreeTabs(sharingCommonGitDir: commonDir, excluding: id)
                 showToast("已删除分支 \(branch.name)")
             } catch {
                 showToast(error.localizedDescription, isError: true)

@@ -406,6 +406,34 @@ final class GitRunner: @unchecked Sendable {
         }
     }
 
+    /// Checks in < 0.05ms whether `repoURL` itself (without walking up to parent directories)
+    /// is still a live Git working tree / repository root with intact Git metadata on disk.
+    static func isValidRepositoryRoot(_ repoURL: URL) -> Bool {
+        let fm = FileManager.default
+        var isRootDir: ObjCBool = false
+        guard fm.fileExists(atPath: repoURL.path, isDirectory: &isRootDir), isRootDir.boolValue else {
+            return false
+        }
+        guard let gitDir = resolveGitDir(for: repoURL) else {
+            return false
+        }
+        var isGitDir: ObjCBool = false
+        guard fm.fileExists(atPath: gitDir.path, isDirectory: &isGitDir), isGitDir.boolValue else {
+            return false
+        }
+        return fm.fileExists(atPath: gitDir.appendingPathComponent("HEAD").path)
+    }
+
+    /// Derives the main worktree root URL from a shared `commonGitDir` path (e.g. `<main>/.git`),
+    /// returning it only if it is still a valid live repository root on disk.
+    static func resolveMainWorktreeRoot(fromCommonGitDir commonGitDirPath: String?) -> URL? {
+        guard let commonGitDirPath, !commonGitDirPath.isEmpty else { return nil }
+        let commonURL = URL(fileURLWithPath: commonGitDirPath).standardizedFileURL
+        guard commonURL.lastPathComponent == ".git" else { return nil }
+        let candidateRoot = commonURL.deletingLastPathComponent()
+        return isValidRepositoryRoot(candidateRoot) ? candidateRoot : nil
+    }
+
     /// Returns a canonicalized filesystem path with symlinks resolved (handles macOS `/var` vs `/private/var`).
     static func canonicalPath(for url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path
@@ -423,7 +451,7 @@ final class GitRunner: @unchecked Sendable {
             current = current.deletingLastPathComponent()
         }
         while current.path != "/" && !current.path.isEmpty {
-            if resolveGitDir(for: current) != nil {
+            if isValidRepositoryRoot(current) {
                 return current
             }
             let parent = current.deletingLastPathComponent()

@@ -76,6 +76,16 @@ struct RepoSwitcherPopover: View {
 
                         ForEach(appState.worktrees) { wt in
                             let isOpenInTab = workspace.isPathOpenInTab(wt.path)
+                            let branchMissing = appState.isWorktreeBranchDeleted(wt)
+                            let subtitleText: String = {
+                                if let branch = wt.branchName {
+                                    return branchMissing ? "\(branch)（分支已删除）" : branch
+                                }
+                                if wt.isDetached {
+                                    return wt.shortHash.isEmpty ? "分离 HEAD" : "分离 HEAD (\(wt.shortHash))"
+                                }
+                                return wt.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+                            }()
                             Button {
                                 appState.isRepoPopoverOpen = false
                                 if !wt.isCurrent {
@@ -96,9 +106,9 @@ struct RepoSwitcherPopover: View {
                                             .font(.system(size: 12, weight: wt.isCurrent ? .semibold : .medium))
                                             .foregroundColor(wt.isPrunable ? VeinTheme.textMuted : VeinTheme.textPrimary)
                                             .lineLimit(1)
-                                        Text(wt.branchName ?? (wt.isDetached ? "分离 HEAD (\(wt.shortHash))" : wt.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")))
+                                        Text(subtitleText)
                                             .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(VeinTheme.textMuted)
+                                            .foregroundColor(branchMissing ? VeinTheme.modText : VeinTheme.textMuted)
                                             .lineLimit(1)
                                     }
 
@@ -112,13 +122,17 @@ struct RepoSwitcherPopover: View {
                                             .padding(.vertical, 1.5)
                                             .background(VeinTheme.elevated)
                                             .clipShape(Capsule())
-                                    } else if wt.isLocked {
-                                        Image(systemName: "lock.fill")
-                                            .font(.system(size: 9.5))
-                                            .foregroundColor(VeinTheme.modText)
                                     } else if wt.isPrunable {
                                         Text("失效")
                                             .font(.system(size: 9.2, weight: .semibold))
+                                            .foregroundColor(VeinTheme.modText)
+                                    } else if branchMissing {
+                                        Text("分支已删")
+                                            .font(.system(size: 9.2, weight: .semibold))
+                                            .foregroundColor(VeinTheme.modText)
+                                    } else if wt.isLocked {
+                                        Image(systemName: "lock.fill")
+                                            .font(.system(size: 9.5))
                                             .foregroundColor(VeinTheme.modText)
                                     }
                                 }
@@ -546,10 +560,16 @@ private struct BranchRowItem: View {
         return appState.worktree(forLocalBranch: branch.name)
     }
 
+    private var prunableWorktreeForBranch: WorktreeInfo? {
+        guard !branch.isRemote && !branch.isCurrent else { return nil }
+        return appState.prunableWorktree(forLocalBranch: branch.name)
+    }
+
     var body: some View {
         let activeOp = activeOperationForBranch
         let completionFeedback = activeOp == nil ? completionFeedbackForBranch : nil
         let otherWT = otherWorktreeForBranch
+        let staleWT = otherWT == nil ? prunableWorktreeForBranch : nil
 
         HStack(spacing: 8) {
             Group {
@@ -578,6 +598,11 @@ private struct BranchRowItem: View {
                     .font(.system(size: 9.2))
                     .foregroundColor(VeinTheme.accent.opacity(0.85))
                     .help("已在 Worktree「\(otherWT.displayName)」检出")
+            } else if let staleWT {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 9.2))
+                    .foregroundColor(VeinTheme.modText.opacity(0.9))
+                    .help("原 Worktree「\(staleWT.displayName)」目录已不存在，切换或删除分支时将自动清理失效记录")
             }
 
             Spacer()
@@ -764,6 +789,12 @@ private struct BranchRowItem: View {
                     appState.openWorktree(otherWT, inNewTab: true)
                 }
             } else {
+                if staleWT != nil {
+                    Button("清理失效 Worktree 记录 (Prune)") {
+                        appState.isBranchPopoverOpen = false
+                        appState.pruneWorktrees()
+                    }
+                }
                 Button("在新建 Worktree 中检出…") {
                     appState.isBranchPopoverOpen = false
                     appState.openNewWorktreeSheet(branch: branch)

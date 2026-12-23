@@ -248,7 +248,8 @@ struct WorktreeInfo: Identifiable, Hashable {
 
     var url: URL { URL(fileURLWithPath: path) }
     var directoryName: String { (path as NSString).lastPathComponent }
-    var shortHash: String { headOID.isEmpty ? "" : String(headOID.prefix(7)) }
+    var isUnbornOrZeroHead: Bool { !headOID.isEmpty && headOID.allSatisfy { $0 == "0" } }
+    var shortHash: String { (headOID.isEmpty || isUnbornOrZeroHead) ? "" : String(headOID.prefix(7)) }
     var displayName: String { directoryName }
 }
 
